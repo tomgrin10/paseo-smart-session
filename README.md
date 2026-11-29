@@ -145,7 +145,7 @@ Everything is on one screen, **Settings → Plugins → Smart Session**, in the 
 | | Enrol sessions automatically | On | Enrol a session once it writes task state |
 | | Compact before the prompt cache expires | Off | Compact an idle session a minute before its prompt cache expires, so the next message re-reads a summary |
 | | Prompt cache lasts | Detect | 5 minutes, 1 hour, or read from each session's last turn (5 minutes until known) |
-| | Only sessions at least | 100k tokens | Smaller idle sessions are left alone: re-reading them costs less than compacting |
+| | Minimum session size | 100k tokens | Smaller idle sessions are left alone: re-reading them costs less than compacting |
 | When to ask | 400k+ windows · end of turn | 30% | Where large windows are asked when a turn ends |
 | | 400k+ windows · mid-turn | 40% | Where large windows are asked mid-turn; must be above the end-of-turn line |
 | | Smaller windows · end of turn | 85% | Where smaller windows are asked when a turn ends |
