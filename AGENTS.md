@@ -321,7 +321,8 @@
   `RESEARCH.md` §4.1 and `PLAN.md` do mean Claude Code's feature when they say auto-compact; leave
   those alone.
 - **Compaction is always agent-mandated.** Nothing in this plugin may decide that a session should be
-  compacted; `queue.add` is reached only from an agent's `request_compaction` or a person. The ask
+  compacted; `queue.add` is reached only from an agent's `request_compaction`, a person, or the one setting a person
+  turns on for it, "Compact before the prompt cache expires" (`idle-cache`, below). The ask
   lives in the hooks and rides the agent's own turn. There are two lines per window profile
   (`compact` and `now` in `shared/thresholds.ts`, mirrored in `server/hooklib/context.mjs`): past the lower,
   end-of-turn line `hooks/ask-compact.mjs` asks on `Stop`; past the upper, mid-turn line
@@ -331,7 +332,8 @@
   without `now` keeps its `compact` as the lower line and gains the default distance above it.
   User-facing words for both lines live in `shared/compact-lines.ts`.
 - Smart Compact sends an agent at most two things, and `sendToAgent` has exactly two call sites (both in
-  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for, and, when that agent
+  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache` one,
+  through the same queue row and send), and, when that agent
   requests one, a continuation message after it lands. Anything else it needs to hear comes from a hook. Adding a third is a design change, not a
   patch — if you think you need one, check `RESEARCH.md` §3.4 first, because it probably records why
   the hook route you are about to reimplement does not work. Session Guard's messages are separate
@@ -366,6 +368,20 @@
   hook out; a cancelled request's retry carries no continuation (`retryRequest`); and `hooks/cancelled.mjs` never takes
   the queued continuation for the message that replaced the turn (`isQueuedContinuation`), so a Stop stays a Stop.
   Only queue rows get one. Tests: `continuation-queued.test.ts`.
+- **Invariant (`idle-cache`): "Compact before the prompt cache expires" compacts an idle session once per idle spell,
+  inside its cache's last minute, and only what the person turned it on for.** Off by default (`settings.idleCompact`,
+  `shared/idle-compact.ts`). The idle spell starts at the session's last main-thread turn end, which the `Stop` hook
+  records with the cache lifetime read from the last usage's `cache_creation` (`turn-ends/<agentId>.json`,
+  `server/hooklib/turn-end.mjs`; a turn that wrote no cache keeps the previous lifetime; unknown is 5 minutes; the
+  setting can force 5 min or 1 h). The tick (`server/idle-compact.ts`) reads it from disk every pass, so a reload re-arms
+  it; it queues a row (`origin: "idle-cache"`, no continuation) only between `IDLE_MARGIN_MS` (60 s) and
+  `IDLE_LAST_CHANCE_MS` (15 s) before expiry, for an idle, enrolled, unarchived Claude session that is not a publish
+  helper, not held by Session Guard (unreadable guard state holds everyone), not waiting on background tasks, has had no
+  message since that turn end, is at or above `minTokens` (100k), has no row pending or in flight, and has no `/compact`
+  delivered since that turn end (that is "once per spell", read from the queue). It keeps `request_compaction`'s state
+  rule, measured at the turn end: a state file written within `freshStateMinutes` of it. The row is delivered in the
+  same tick; one not sent in its minute is dropped (`IDLE_SKIPPED`), never kept for a later idle moment, and a cancel is
+  never retried (`retryVerdict` `idle`; the hook mirror tells the agent so). Tests: `idle-compact.test.ts`.
 - Deliver only at a turn boundary, only when task state on disk is current, and never retry a `/compact` whose send
   a restart interrupted (`recoverInterrupted`): it is destructive and not idempotent, and nobody knows whether it ran.
   A `/compact` Claude Code reports cancelled is different: no compaction ran, so it is retried (below).

@@ -1,0 +1,2 @@
+- New setting, off by default: Settings → Smart Compact → Compact before the prompt cache expires. An idle session of 100k tokens or more is compacted a minute before its prompt cache expires, so your next message re-reads a short summary.
+- The prompt cache lifetime is read from each session (5 minutes until known), or set to 5 minutes or 1 hour; the minimum session size is a setting too. Last compaction in the pill says "before the prompt cache expired".

@@ -55,6 +55,8 @@ The usual flow is `context_status → checkpoint → request_compaction`, then s
 
 As a session fills, hooks send context notices. Each window size has two lines. Past the first (the end-of-turn line), the agent is asked at the end of its turn whether it wants to compact. Past the second (the mid-turn line), it is asked straight away, to finish only the step it is on, checkpoint, request the compaction and end its turn so the compaction can land. Nothing is forced: the agent can compact, defer with a reason, or keep working. A request is delivered only when the agent is idle and its state file is current; `request_compaction` refuses a missing or stale one.
 
+**Compact before the prompt cache expires** (off by default) is the one compaction the agent doesn't ask for: you turn it on. Anthropic's prompt cache keeps a session's context for 5 minutes (or 1 hour) after its last request; a message after that writes the whole context into the cache again. With the setting on, an enrolled Claude session that has sat idle since its last turn, is at least the minimum size (100k tokens by default) and saved its task state within the usual freshness window of that turn is compacted once, in the last minute before its cache expires. The compaction reads the context while it is still cached, and your next message re-reads only the summary. Nothing is sent after it. It never touches a running session, one held by Pause at the limit, one waiting on background tasks, or one with a compaction already queued; if a message reaches the session while it compacts, it isn't retried. The cache lifetime is read from each session's last turn (5 minutes until it is known), or set by hand. A message that arrives after the cache already expired is not compacted first.
+
 After compaction, the agent chooses to stop (`continue_after_compaction: false`), continue with the default prompt to re-read its state, or continue with its own `continue_message`. A `/compact` typed by a person never gets a plugin continuation.
 
 The forecast uses the last half hour for the session window and the window's own average for a week, so a burst of work doesn't read as "the week runs out tonight".
@@ -141,6 +143,9 @@ Everything is on one screen, **Settings → Plugins → Smart Session**, in the 
 | --- | --- | --- | --- |
 | Smart Compact | Smart Compact | On | Context notices and agent-requested compaction |
 | | Enrol sessions automatically | On | Enrol a session once it writes task state |
+| | Compact before the prompt cache expires | Off | Compact an idle session a minute before its prompt cache expires, so the next message re-reads a summary |
+| | Prompt cache lasts | Detect | 5 minutes, 1 hour, or read from each session's last turn (5 minutes until known) |
+| | Only sessions at least | 100k tokens | Smaller idle sessions are left alone: re-reading them costs less than compacting |
 | When to ask | 400k+ windows · end of turn | 30% | Where large windows are asked when a turn ends |
 | | 400k+ windows · mid-turn | 40% | Where large windows are asked mid-turn; must be above the end-of-turn line |
 | | Smaller windows · end of turn | 85% | Where smaller windows are asked when a turn ends |

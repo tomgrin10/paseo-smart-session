@@ -66,6 +66,12 @@ export const CompactionRequestSchema = z.object({
   cancelledAt: z.string().nullable(),
   /** What cancelled it: a message that replaced the turn, or a Stop with nothing after it. */
   cancelCause: z.enum(["replaced", "stopped"]).nullable(),
+  /**
+   * Who started it: absent for an agent's own request (and every row from before this field); `idle-cache` for
+   * "Compact before the prompt cache expires", which the person turned on (`shared/idle-compact.ts`). Never retried
+   * after a cancel and never followed by a continuation.
+   */
+  origin: z.enum(["idle-cache"]).optional(),
 });
 export type CompactionRequest = z.infer<typeof CompactionRequestSchema>;
 
@@ -118,15 +124,18 @@ export function cancellation(
  * unless another request for the agent is already waiting (that one lands instead) or the agent
  * already had `RETRY_LIMIT` retries this hour. Mirrored by `retryVerdict` in `hooks/cancelled.mjs`.
  */
-export type RetryVerdict = "retry" | "stopped" | "queued" | "limit";
+export type RetryVerdict = "retry" | "stopped" | "queued" | "limit" | "idle";
 
 export function retryVerdict(
   items: readonly Pick<CompactionRequest, "id" | "agentId" | "state" | "createdAt" | "retryOf">[],
-  item: Pick<CompactionRequest, "id" | "agentId">,
+  item: Pick<CompactionRequest, "id" | "agentId" | "origin">,
   cause: CancelCause,
   now: number,
 ): RetryVerdict {
   if (cause === "stopped") return "stopped";
+  // Compacting an idle session before its cache expired: a message that replaced it found the cache warm and the
+  // session busy, which is what the compaction was saving for. Nothing to retry.
+  if (item.origin === "idle-cache") return "idle";
   const mine = items.filter((other) => other.agentId === item.agentId && other.id !== item.id);
   if (mine.some((other) => other.state === "pending" || other.state === "sending")) return "queued";
   const recent = mine.filter((other) => other.retryOf !== null && other.retryOf !== undefined && now - Date.parse(other.createdAt) < RETRY_WINDOW_MS);
@@ -140,6 +149,7 @@ export function cancelledError(verdict: RetryVerdict): string {
     case "queued": return "Cancelled while it ran: a message reached the agent mid-compaction and replaced the turn. Not retried: another compaction is already queued.";
     case "limit": return `Cancelled while it ran: a message reached the agent mid-compaction and replaced the turn. Not retried: ${RETRY_LIMIT} retries already this hour.`;
     case "stopped": return "Stopped while it ran, with no message after it. Not retried: a Stop is deliberate.";
+    case "idle": return "Cancelled while it ran: a message reached the idle session first. Not retried: it was compacting only before the prompt cache expired.";
   }
 }
 
@@ -151,8 +161,10 @@ export function cancelledError(verdict: RetryVerdict): string {
  */
 export function compactionLine(item: CompactionRequest | undefined, now: number): string {
   if (item === undefined) return "None yet";
+  if ((item.state === "pending" || item.state === "sending") && item.origin === "idle-cache") return "Queued · before the prompt cache expires";
   if (item.state === "pending" || item.state === "sending") return item.attempt > 0 ? `Interrupted · retry ${item.attempt} sent when idle` : "Queued · sent when this turn ends";
   if (item.state === "failed") return `Failed ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
+  if (item.state === "cancelled" && item.origin === "idle-cache") return `Skipped · busy or too late · ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   if (item.state === "cancelled") return `Cancelled ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   // Delivered is not compacted: a /compact can be cancelled or fail (`confirmation`).
   const confirmed = confirmation(item);
@@ -160,6 +172,7 @@ export function compactionLine(item: CompactionRequest | undefined, now: number)
     const sent = formatRelative(item.settledAt ?? item.createdAt, now);
     if (item.cancelCause === "stopped") return `Stopped · not retried · ${sent}`;
     if (item.cancelCause === "replaced") {
+      if (item.origin === "idle-cache") return `Interrupted · a message came first · ${sent}`;
       if (item.retriedBy !== null) return `Interrupted · retry ${item.attempt + 1} sent when idle`;
       return item.error === cancelledError("limit") ? "Interrupted · retry limit reached" : "Interrupted · newer one queued";
     }
@@ -168,7 +181,8 @@ export function compactionLine(item: CompactionRequest | undefined, now: number)
   const when = formatRelative(confirmed, now);
   const sizes = item.preTokens !== null && item.postTokens !== null ? ` · ${formatCompactTokens(item.preTokens)} → ${formatCompactTokens(item.postTokens)}` : "";
   const continued = continuationNote(item, Date.parse(confirmed), now);
-  return `${when}${sizes}${item.attempt > 0 ? ` · on retry ${item.attempt}` : ""}${continued === null ? "" : ` · ${continued}`}`;
+  const why = item.origin === "idle-cache" ? " · before the prompt cache expired" : "";
+  return `${when}${sizes}${why}${item.attempt > 0 ? ` · on retry ${item.attempt}` : ""}${continued === null ? "" : ` · ${continued}`}`;
 }
 
 /** How the continuation of a confirmed compaction went, in the popover's words, or null when none was asked for. */

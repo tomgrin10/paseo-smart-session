@@ -69,7 +69,7 @@ export function githubRepo(url: string | null): string | null {
 const onOff = (v: unknown) => v === true ? "on" : v === false ? "off" : "unknown";
 const ago = (ms: number) => { const m = Math.round(ms / 60_000); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
 
-type SettingsView = { settings?: { enabled?: boolean; showPill?: boolean; autoEnrol?: boolean; installHooks?: boolean; publishAsMain?: boolean; shedHistory?: boolean }; enrolledAgents?: number };
+type SettingsView = { settings?: { enabled?: boolean; showPill?: boolean; autoEnrol?: boolean; installHooks?: boolean; publishAsMain?: boolean; shedHistory?: boolean; idleCompact?: { enabled?: boolean; cacheLifetime?: string; minTokens?: number } }; enrolledAgents?: number };
 type GuardView = { governor?: { state?: string }; standalone?: boolean | null; pauses?: { phase?: string }[]; policy?: { enabled?: boolean; retryTransientErrors?: boolean; thresholdPct?: number } };
 type SubscriptionsView = { zerosub?: boolean; autoSwitch?: boolean; accounts?: { family?: string }[] };
 type BudgetView = { recorder?: { ageSeconds?: number | null; source?: string | null }; error?: string | null };
@@ -91,6 +91,7 @@ export async function stateSection(d: SmartSessionReportDeps): Promise<Diagnosti
   const s = settings?.settings;
   if (s) {
     rows.push(["Smart Compact", `${onOff(s.enabled)} · pill: ${onOff(s.showPill)} · checkpoint enrols: ${onOff(s.autoEnrol)} · enrolled sessions: ${settings?.enrolledAgents ?? "?"}`]);
+    if (s.idleCompact?.enabled === true) rows.push(["Compact before the prompt cache expires", `on · cache: ${s.idleCompact.cacheLifetime ?? "?"} · from ${s.idleCompact.minTokens ?? "?"} tokens`]);
     rows.push(["Other features", `Claude Code hooks: ${onOff(s.installHooks)} · publish as main account: ${onOff(s.publishAsMain)} · move old history aside: ${onOff(s.shedHistory)}`]);
   }
   if (guard?.policy) {
