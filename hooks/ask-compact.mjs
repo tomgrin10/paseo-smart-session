@@ -29,6 +29,7 @@ import { askable, compose } from "./ask.mjs";
 import { noteCancelledCompaction } from "./cancelled.mjs";
 import { recordAsk, shouldAsk } from "./asks.mjs";
 import { killedJobsNotice, markKilledTold } from "./killed-jobs.mjs";
+import { recordTurnEnd } from "../server/hooklib/turn-end.mjs";
 
 function emit(text) {
   process.stdout.write(
@@ -55,13 +56,17 @@ async function main() {
     return; // Not our business to complain about a malformed event.
   }
 
+  // Subagents have their own short-lived windows and their own stop conditions.
+  if (event.agent_id !== undefined && event.agent_id !== null) return;
+
+  // Every main-thread turn end, before anything below can return: "Compact before the prompt cache expires" measures
+  // the idle spell from here (`server/hooklib/turn-end.mjs`). Records only.
+  recordTurnEnd(event);
+
   // Claude Code overrides a hook that keeps a turn alive too many times in a row,
   // and tells you to check this flag. A second ask would also be arriving into the
   // turn the first one created, which is not a boundary at all.
   if (event.stop_hook_active === true) return;
-
-  // Subagents have their own short-lived windows and their own stop conditions.
-  if (event.agent_id !== undefined && event.agent_id !== null) return;
 
   // A /compact cancelled since the last turn, in case UserPromptSubmit missed it. Recorded only: text
   // on Stop would start another model turn.

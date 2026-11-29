@@ -106,7 +106,9 @@ export function makeContextPopover(client: PluginClientContext, agents: AgentDir
     const sentence = head === null
       ? { line: "No context reading yet. A session reports one after its first turn.", tone: "default" as const }
       : outlookSentence(head.outlook, { enrolled, compactOn, growthPerHour: row?.growthTokensPerHour ?? null });
-    const latest = compactions.data?.items[0];
+    // An idle-cache compaction that was never sent (the session got busy first) is not a compaction: the one before it
+    // stays the last one.
+    const latest = compactions.data?.items.find((item) => !(item.origin === "idle-cache" && item.state === "cancelled"));
     const state = row?.stateWrittenAt ?? null;
     const facts: [string, string][] = [
       ["Task state", state === null ? (row === undefined ? "…" : "Not written yet") : `Saved ${formatRelative(state, now)}`],

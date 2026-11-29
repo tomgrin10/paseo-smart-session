@@ -14,6 +14,7 @@ import { governorNotice } from "../shared/guard/presentation";
 import { getSettings, installStatus, publishAsRuns, setSettings, subscriptionsStatus } from "../shared/smart-session";
 import { extraUsageLine, showsMainChip, subscriptionState } from "../shared/subscriptions";
 import { DEFAULT_THRESHOLDS, linesProblem, withCompactThreshold } from "../shared/thresholds";
+import { IDLE_MIN_TOKEN_CHOICES } from "../shared/idle-compact";
 import { broadcastDisplay } from "./display";
 import { guardSnapshot, refreshGuard, subscribeGuard } from "./guard/status";
 import { HistoryShedSection } from "./history-shed";
@@ -195,6 +196,7 @@ export function makeSettings(client: PluginClientContext) {
     // full line with the fix command goes to the agent tool.
     const homeHint = { copy: "Its settings.json is a copy, not a link to ~/.claude/settings.json, so hooks added after it was copied, publishing as the main account among them, skip its sessions. Merge anything only it has, then link it back.", elsewhere: "Its settings.json links to another file, not ~/.claude/settings.json, so these hooks skip its sessions. Link it back to ~/.claude/settings.json.", missing: "It has no settings.json, so these hooks skip its sessions. Link ~/.claude/settings.json into its home." } as const;
     const accountName = (id: string) => claudeAccounts.find((account) => account.id === id)?.name ?? id;
+    const idle = settings.idleCompact;
     const pillOn = settings.showPill && (display.status !== "ready" || display.values.enable_composer_button);
 
     return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 8, gap: 24 }}>
@@ -204,6 +206,18 @@ export function makeSettings(client: PluginClientContext) {
             value={settings.enabled} disabled={saving} onValueChange={(enabled) => void save({ enabled }, enabled ? "Smart Compact on" : "Smart Compact off")} />
           <SettingsSwitch label="Enrol sessions automatically" hint="A session that saves its task state with the checkpoint tool is enrolled by that alone. Off, enrol each one from its pill."
             value={settings.autoEnrol} disabled={off} onValueChange={(autoEnrol) => void save({ autoEnrol }, autoEnrol ? "Sessions enrol themselves" : "Sessions are enrolled one at a time")} />
+          <SettingsSwitch label="Compact before the prompt cache expires" hint={idle.enabled
+            ? `On. An enrolled session idle at ${formatCompactTokens(idle.minTokens)} tokens or more, with its task state saved, is compacted a minute before its prompt cache expires, so your next message re-reads a short summary instead of the whole context. Nothing is sent after it.`
+            : "Off. Idle sessions are left as they are; a message after the cache expires re-reads the whole context at full price."}
+            value={idle.enabled} disabled={off} onValueChange={(enabled) => void save({ idleCompact: { ...idle, enabled } }, enabled ? "Idle sessions compact before the cache expires" : "Idle sessions are left as they are")} />
+          {idle.enabled ? <>
+            <SettingsSelect label="Prompt cache lasts" hint="Detected reads it from each session's last turn, and assumes 5 minutes until it has."
+              value={idle.cacheLifetime} options={[{ label: "Detect", value: "auto" }, { label: "5 minutes", value: "5m" }, { label: "1 hour", value: "1h" }]}
+              disabled={off} onValueChange={(cacheLifetime) => void save({ idleCompact: { ...idle, cacheLifetime: cacheLifetime as typeof idle.cacheLifetime } }, cacheLifetime === "auto" ? "Cache lifetime read from each session" : `Cache lifetime ${cacheLifetime === "1h" ? "1 hour" : "5 minutes"}`)} />
+            <SettingsSelect label="Only sessions at least" hint="Below this, re-reading the context costs less than compacting it."
+              value={String(idle.minTokens)} options={[...new Set([...IDLE_MIN_TOKEN_CHOICES, idle.minTokens])].sort((a, b) => a - b).map((tokens) => ({ label: `${formatCompactTokens(tokens)} tokens`, value: String(tokens) }))}
+              disabled={off} onValueChange={(value) => void save({ idleCompact: { ...idle, minTokens: Number(value) } }, `Idle sessions from ${formatCompactTokens(Number(value))} tokens`)} />
+          </> : null}
         </SettingsCard>
       </SettingsSection>
 

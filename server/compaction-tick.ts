@@ -25,6 +25,8 @@ import {
 import { claimContinuation, readClaim, releaseClaim } from "./hooklib/continuation.mjs";
 import { queue } from "./compaction-queue.ts";
 import { readSettings } from "./settings.ts";
+import { dueTurnEnds, queueIdleCompactions } from "./idle-compact.ts";
+import { IDLE_MARGIN_MS, IDLE_SKIPPED } from "../shared/idle-compact.ts";
 import { dataDir } from "./store.ts";
 
 /** The daemon, as the tick uses it. The two `sendToAgent` calls below are Smart Compact's only messages. */
@@ -69,8 +71,11 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
   const listed = await queue.list();
   const pending = listed.filter((item) => item.state === "pending");
   const owing = listed.some(mayOwe);
-  // No queued work, nothing to land and nothing owed means no reason to open a connection.
-  if (pending.length === 0 && grading.size === 0 && !owing) return;
+  // "Compact before the prompt cache expires": sessions whose last turn ended about a cache lifetime ago, read from
+  // the Stop hook's records on disk, so a reload re-arms it (`server/idle-compact.ts`).
+  const due = await dueTurnEnds(settings.idleCompact);
+  // No queued work, nothing to land, nothing owed and nobody due means no reason to open a connection.
+  if (pending.length === 0 && grading.size === 0 && !owing && due.size === 0) return;
 
   await io.withDaemon(async (client) => {
     const agents = new Map<string, AgentRow>();
@@ -110,6 +115,18 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
 
     // Continue what landed: at the next idle moment, unless a prompt that came first already carried it.
     const sentTo = await continueOwed(io, client, agents, events);
+
+    // Queued here, delivered below in this same pass: the cache won't wait another tick.
+    if (due.size > 0) {
+      pending.push(...await queueIdleCompactions({
+        settings: settings.idleCompact,
+        freshStateMinutes: settings.freshStateMinutes,
+        agents,
+        requests: await queue.list(),
+        grading: new Set(grading.keys()),
+        due,
+      }));
+    }
     // A daemon that holds a steered message until a running /compact finishes gets the continuation right behind it.
     const queues = queuesContinuation(io.daemonVersion?.(client));
 
@@ -126,6 +143,13 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       // Sending into a live turn steers it instead of arriving as its own
       // instruction, and compacting mid-turn discards exactly the working state the
       // agent has not written down yet. Wait for the next tick instead.
+      // An idle-cache compaction is worth sending only while the session still sits idle with a warm cache. Busy, or
+      // left over from a tick that couldn't send it (a reload, Smart Compact switched off), it is dropped, not kept for
+      // the next idle moment.
+      if (item.origin === "idle-cache" && (agent.status !== "idle" || Date.now() - Date.parse(item.createdAt) > IDLE_MARGIN_MS)) {
+        await queue.update(item.id, { state: "cancelled", error: IDLE_SKIPPED, settledAt: new Date().toISOString() });
+        continue;
+      }
       if (agent.status !== "idle") continue;
       // Its continuation or a /compact just went out this tick: the agent is busy now, whatever the snapshot says.
       if (sentTo.has(item.agentId)) continue;

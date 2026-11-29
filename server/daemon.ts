@@ -288,6 +288,10 @@ export interface AgentRow {
   readonly usedTokens: number | null;
   readonly maxTokens: number | null;
   readonly costUsd: number | null;
+  /** The agent's labels (a publish-as helper carries `smart-session.helper`). Absent from older fakes. */
+  readonly labels?: Readonly<Record<string, string>>;
+  readonly lastUserMessageAt?: string | null;
+  readonly archivedAt?: string | null;
 }
 
 /**
@@ -307,6 +311,9 @@ export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
         status?: string;
         cwd?: string | null;
         workspaceId?: string | null;
+        labels?: Record<string, string>;
+        lastUserMessageAt?: string | null;
+        archivedAt?: string | null;
         lastUsage?: {
           contextWindowUsedTokens?: number;
           contextWindowMaxTokens?: number;
@@ -331,6 +338,9 @@ export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
       usedTokens: agent.lastUsage?.contextWindowUsedTokens ?? null,
       maxTokens: agent.lastUsage?.contextWindowMaxTokens ?? null,
       costUsd: agent.lastUsage?.totalCostUsd ?? null,
+      labels: agent.labels ?? {},
+      lastUserMessageAt: agent.lastUserMessageAt ?? null,
+      archivedAt: agent.archivedAt ?? null,
     });
   }
   return rows;

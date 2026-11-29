@@ -86,6 +86,8 @@ export const queue = {
     statePath: string | null;
     continueAfterCompaction: boolean;
     continuationMessage: string | null;
+    /** `idle-cache` for "Compact before the prompt cache expires"; absent for an agent's own request. */
+    origin?: "idle-cache";
   }): Promise<{ request: CompactionRequest; joined: boolean }> =>
     serialize(async () => {
       const items = await readAll();
@@ -97,6 +99,8 @@ export const queue = {
           continueAfterCompaction: input.continueAfterCompaction,
           continuationMessage: input.continuationMessage,
         });
+        // The agent's own ask outranks an idle-cache one: it is no longer the plugin's compaction.
+        if (input.origin === undefined) delete waiting.origin;
         await writeAll(items);
         return { request: waiting, joined: true };
       }
@@ -121,6 +125,7 @@ export const queue = {
         retriedBy: null,
         cancelledAt: null,
         cancelCause: null,
+        ...(input.origin === undefined ? {} : { origin: input.origin }),
       };
       items.push(request);
       await writeAll(items);

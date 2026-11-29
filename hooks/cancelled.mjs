@@ -108,6 +108,7 @@ export function cancelInTranscript(text, sinceMs, { prompting = false, now = Dat
 /** Mirrors `retryVerdict` in `shared/governor.ts` (tested against it). */
 export function retryVerdict(items, item, cause, now) {
   if (cause === "stopped") return "stopped";
+  if (item.origin === "idle-cache") return "idle";
   const mine = items.filter((other) => other.agentId === item.agentId && other.id !== item.id);
   if (mine.some((other) => other.state === "pending" || other.state === "sending")) return "queued";
   const recent = mine.filter((other) => typeof other.retryOf === "string" && now - Date.parse(other.createdAt) < RETRY_WINDOW_MS);
@@ -124,6 +125,8 @@ export function cancelNotice(verdict) {
       return `${head} Another compaction is already queued and lands once this session is idle: handle this message and end your turn.`;
     case "limit":
       return forTools(`${head} It is not retried: this session already had ${RETRY_LIMIT} retries this hour. If you still need to compact, call request_compaction once this message is handled.`, BRIDGE);
+    case "idle":
+      return "Smart Session: this message cancelled a /compact that Smart Compact started while this session sat idle, before its prompt cache expired (the person turned that on). Nothing was lost and it is not retried: handle this message as usual.";
     default:
       return null;
   }

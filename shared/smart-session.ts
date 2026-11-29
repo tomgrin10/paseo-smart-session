@@ -220,6 +220,12 @@ export const SettingsSchema = z.object({
     dropDollarsPerWeek: z.number(),
     misplacedHoursPerWeek: z.number(),
   }),
+  /** "Compact before the prompt cache expires" (`shared/idle-compact.ts`). Off unless the person turns it on. */
+  idleCompact: z.object({
+    enabled: z.boolean(),
+    cacheLifetime: z.enum(["auto", "5m", "1h"]),
+    minTokens: z.number(),
+  }),
 });
 
 /**

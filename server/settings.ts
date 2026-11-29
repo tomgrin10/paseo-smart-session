@@ -14,6 +14,7 @@ import { dataDir } from "./store.ts";
 import { DEFAULT_THRESHOLDS, normalizeThresholds, type Thresholds } from "../shared/thresholds.ts";
 import { DEFAULT_SHED_THRESHOLDS, normalizeShedThresholds, type ShedThresholds } from "../shared/history-shed.ts";
 import { DEFAULT_REPORT_SETTINGS, normalizeReportSettings, type ReportSettings } from "../shared/accounts-report.ts";
+import { DEFAULT_IDLE_COMPACT, normalizeIdleCompact, type IdleCompactSettings } from "../shared/idle-compact.ts";
 
 export interface Settings {
   /**
@@ -91,6 +92,12 @@ export interface Settings {
    * adding or dropping an account or placing work better, and each account's relative plan size.
    */
   readonly accountsReport: ReportSettings;
+  /**
+   * "Compact before the prompt cache expires": an idle session above `minTokens` is compacted a minute before its
+   * prompt cache would expire (`shared/idle-compact.ts`). Off unless the person turns it on: it is the one compaction
+   * the agent did not ask for.
+   */
+  readonly idleCompact: IdleCompactSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -106,6 +113,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shedHistory: false,
   shedThresholds: DEFAULT_SHED_THRESHOLDS,
   accountsReport: DEFAULT_REPORT_SETTINGS,
+  idleCompact: DEFAULT_IDLE_COMPACT,
 };
 
 const filePath = () => join(dataDir(), "settings.json");
@@ -132,6 +140,7 @@ export async function readSettings(): Promise<Settings> {
       shedHistory: raw.shedHistory === true,
       shedThresholds: normalizeShedThresholds(raw.shedThresholds),
       accountsReport: normalizeReportSettings(raw.accountsReport),
+      idleCompact: normalizeIdleCompact(raw.idleCompact),
     };
   } catch {
     cached = DEFAULT_SETTINGS;
@@ -154,6 +163,7 @@ export async function writeSettings(patch: Partial<Settings>): Promise<Settings>
     shedHistory: next.shedHistory === true,
     shedThresholds: normalizeShedThresholds(next.shedThresholds),
     accountsReport: normalizeReportSettings(next.accountsReport),
+    idleCompact: normalizeIdleCompact(next.idleCompact),
   };
   await mkdir(dataDir(), { recursive: true });
   const target = filePath();
