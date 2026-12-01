@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 
 import { resolveDaemonPassword } from "../daemon-password.mjs";
 import { bridgeCommand, recordedRuntime } from "./runtime.mjs";
+import { DEFAULT_DAEMON_URL, daemonUrlFromListen } from "./daemon-url.mjs";
 
 const PLUGIN_ID = "smart-session";
 
@@ -97,14 +98,14 @@ function findPaseoCli() {
   return null;
 }
 
-function daemonUrl() {
+export function daemonUrl() {
   if (process.env.PASEO_DAEMON_URL) return process.env.PASEO_DAEMON_URL;
   const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
   try {
     const config = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
-    if (typeof config.daemon?.listen === "string") return `ws://${config.daemon.listen}/ws`;
+    return daemonUrlFromListen(config.daemon?.listen);
   } catch { /* Use the documented default when configuration is absent. */ }
-  return "ws://127.0.0.1:6767/ws";
+  return DEFAULT_DAEMON_URL;
 }
 
 export async function callPlugin(method, input) {
