@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { resolveDaemonPassword } from "./daemon-password.mjs";
+import { daemonUrlFromListen } from "./hooklib/daemon-url.mjs";
 
 const CONNECT_TIMEOUT_MS = 10_000;
 
@@ -97,16 +98,17 @@ async function resolveUrl(): Promise<string> {
     return cachedUrl;
   }
   const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
-  let listen: string | undefined;
+  let listen: unknown;
   try {
     const raw = JSON.parse(await readFile(join(home, "config.json"), "utf8")) as {
-      daemon?: { listen?: string };
+      daemon?: { listen?: unknown };
     };
     listen = raw.daemon?.listen;
   } catch {
     // Fall through to the documented default.
   }
-  cachedUrl = `ws://${listen ?? "127.0.0.1:6767"}/ws`;
+  // One address out of a comma-separated list, or the default: never an unparseable URL (issue #81).
+  cachedUrl = daemonUrlFromListen(listen);
   return cachedUrl;
 }
 

@@ -1,0 +1,1 @@
+- Smart Session works again when Paseo listens on several addresses (`daemon.listen` with commas): it connects to the loopback one, or the first, instead of failing every check with "Invalid URL" and never compacting.

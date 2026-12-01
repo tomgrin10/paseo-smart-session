@@ -179,6 +179,12 @@
   the password from `server/daemon-password.mjs`. Resolution order is `PASEO_PASSWORD`, then
   `PASEO_PASSWORD_FILE`, then `~/paseo-hub/secrets/daemon-password`. Never put the password, its file
   contents, or an underlying filesystem error into logs or error messages.
+- **Invariant: the daemon URL is always one valid address (`daemon-listen-list`).** Paseo accepts several
+  comma-separated `daemon.listen` addresses; `daemonUrlFromListen` (`server/hooklib/daemon-url.mjs`, used by
+  `server/daemon.ts` and `server/hooklib/daemon.mjs`) picks a loopback one, else the first, maps a wildcard host to
+  loopback, and falls back to the default for anything unparseable. Root cause it fixes (2026-12, issue #81): the
+  whole list went into `ws://<listen>/ws`, every governor and recorder tick threw "Invalid URL", and nothing compacted
+  (`daemon-url.test.ts`).
 - `mcp.mjs` is spawned directly by Claude Code from the plugin's own Git checkout, not by Paseo, so
   it has no module graph to borrow `@getpaseo/client` from the way `server/daemon.ts` does. Its
   `loadDaemonClient()` falls back to resolving the client from the `paseo` CLI found on `PATH`, since
