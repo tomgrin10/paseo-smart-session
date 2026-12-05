@@ -453,8 +453,9 @@
 - **Invariant: Smart Session works the same without Follow-up (`attention-works-without-follow-up`).** A hold in
   `attention` (the guard can't continue it alone) goes to Follow-up's Needs you through `follow.attention-set`
   (`shared/guard/attention.ts`, kit `call-plugin` with its `attention.ts`). Only an `ok` answer puts its key in the
-  status's `inbox`, and only then does the workspace badge leave it to that row (`badgePauses`); the pill, the chat card
-  and Pause at the limit's screen never change. `absent` (Follow-up missing or too old) and `unknown` (timeout, no
+  status's `inbox`, and only then are the loud asks left to that row: the workspace badge (`badgePauses`), the composer
+  pill goes back to its context ring (`pillPause`) and the sidebar row drops it from its red held count (`heldCounts`).
+  The chat card, the pill's popover and Pause at the limit's screen still list it. `absent` (Follow-up missing or too old) and `unknown` (timeout, no
   connection, an error) leave everything as it was. A normal plan-limit pause is never sent. No polling: the set goes
   when the state file changes, and is resent at half the TTL only while it holds an item. `attention.test.ts`.
 - Quota pausing is **off by default** (`shared/guard/policy.ts`). Off, it holds no quota lock, creates no quota directory,

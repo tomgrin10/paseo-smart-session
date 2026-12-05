@@ -14,6 +14,8 @@ import { badgePauses, guardAttentionItems } from "./shared/guard/attention.ts";
 import { heldBadge } from "./shared/guard/row-badge.ts";
 import { PauseSchema, PolicySchema } from "./shared/guard/policy.ts";
 import type { GuardClient } from "./server/guard/client.ts";
+import { heldCounts, pillPause, type GuardStatus } from "./client/guard/status.ts";
+import { describePill } from "./client/pill-view.ts";
 
 process.env.PASEO_DAEMON_URL = "ws://127.0.0.1:9/ws";
 process.env.PASEO_PASSWORD = "attention-test";
@@ -35,6 +37,7 @@ function followUp(kind: Followup, sent: unknown[] = []): InvokePluginRpc {
   };
 }
 const caller = (kind: Followup, sent?: unknown[]): CallPlugin => pluginCaller(followUp(kind, sent), { absentTtlMs: 0 });
+const pills = { enrolled: new Set<string>(), thresholds: null, compactOn: true };
 const item = (key: string): AttentionItem => ({ key, title: "Needs a look", severity: "warning" });
 
 test("only a hold in attention is an item; a normal plan-limit pause never is", () => {
@@ -132,6 +135,10 @@ test("guard: with Follow-up the attention hold is sent and its badge goes; the p
   assert.deepEqual((g.sent.at(-1) as { items: { key: string }[] }).items.map(i => i.key), ["pause:p1"]);
   assert.deepEqual(s.inbox, ["pause:p1"]);
   assert.equal(heldBadge(badgePauses(s.pauses, new Set(s.inbox)), 0, iso => iso), null);
+  const gs = s as unknown as GuardStatus;
+  assert.equal(pillPause(gs, "a"), undefined, "the composer pill goes back to its ring");
+  assert.notEqual(describePill("a", undefined, pills, gs).label, "Check session");
+  assert.deepEqual(heldCounts(gs), { waiting: 0, attention: 0 }, "no red held count in the sidebar row");
   assert.equal(s.pauses[0]!.phase, "attention", "the guard's own screen keeps the detail");
 });
 
@@ -144,5 +151,9 @@ for (const kind of ["absent", "too-old", "slow"] as const) {
     const badge = heldBadge(badgePauses(s.pauses, new Set(s.inbox)), 0, iso => iso);
     assert.equal(badge?.label, "Check session");
     assert.equal(badge?.tone, "danger");
+    const gs = s as unknown as GuardStatus;
+    assert.equal(pillPause(gs, "a")?.id, "p1");
+    assert.equal(describePill("a", undefined, pills, gs).label, "Check session");
+    assert.deepEqual(heldCounts(gs), { waiting: 0, attention: 1 });
   });
 }

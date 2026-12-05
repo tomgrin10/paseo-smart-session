@@ -82,7 +82,7 @@ A disposable, empty session labelled `session_guard_demo=true` can exercise the 
 
 ## With Follow-up
 
-When Follow-up is installed, a paused session that needs a look (it changed while held, so it won't continue on its own) also shows in Follow-up's Needs you, and the workspace's "Check session" badge leaves it to that row. The pill, the chat card and this screen stay as they are. A normal hold until the reset needs nothing from you and never goes there. Without Follow-up, or with a version too old for it, nothing changes.
+When Follow-up is installed, a paused session that needs a look (it changed while held, so it won't continue on its own) also shows in Follow-up's Needs you, and the loud signals leave it to that row: the workspace's "Check session" badge, the pill's "Check session" (it goes back to the context ring) and the red held count in the sidebar. The chat card, the pill's popover and this screen still list it. A normal hold until the reset needs nothing from you and never goes there. Without Follow-up, or with a version too old for it, nothing changes.
 
 ## Timing and persistence
 

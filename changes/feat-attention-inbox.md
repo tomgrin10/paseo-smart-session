@@ -1,1 +1,1 @@
-- With Follow-up installed, a paused session that needs a look also shows in Needs you, and the workspace's Check session badge leaves it to that row. Without Follow-up nothing changes.
+- With Follow-up installed, a paused session that needs a look shows in Needs you instead: the Check session badge and pill and the red held count leave it to that row. Without Follow-up nothing changes.
