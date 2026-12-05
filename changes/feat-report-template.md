@@ -1,0 +1,1 @@
+- Bug reports filed by an agent say their kind in the first line, have a Workaround section, skip version rows that say only unknown, and title the issue in plain text.
