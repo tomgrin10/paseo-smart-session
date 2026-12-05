@@ -1,0 +1,1 @@
+- With Follow-up installed, a paused session that needs a look also shows in Needs you, and the workspace's Check session badge leaves it to that row. Without Follow-up nothing changes.

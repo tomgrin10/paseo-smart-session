@@ -450,6 +450,13 @@
 - Code lives in `server/guard/`, `client/guard/` and `shared/guard/`; `server/guard/index.ts` is its
   wiring, `server/guard/engine.ts` decides what to pause and when to continue. The behaviour guide
   for users is `docs/session-guard.md`.
+- **Invariant: Smart Session works the same without Follow-up (`attention-works-without-follow-up`).** A hold in
+  `attention` (the guard can't continue it alone) goes to Follow-up's Needs you through `follow.attention-set`
+  (`server/attention.ts`, `shared/guard/attention.ts`, kit `call-plugin`). Only an `ok` answer puts its key in the
+  status's `inbox`, and only then does the workspace badge leave it to that row (`badgePauses`); the pill, the chat card
+  and Pause at the limit's screen never change. `absent` (Follow-up missing or too old) and `unknown` (timeout, no
+  connection, an error) leave everything as it was. A normal plan-limit pause is never sent. No polling: the set goes
+  when the state file changes, and is resent at half the TTL only while it holds an item. `attention.test.ts`.
 - Quota pausing is **off by default** (`shared/guard/policy.ts`). Off, it holds no quota lock, creates no quota directory,
   draws no quota pill and touches no session for quota protection. Do not change that default: an upgrade must never start
   freezing processes.
