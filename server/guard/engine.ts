@@ -15,6 +15,7 @@ export type ReadUsage = (client: GuardClient) => Promise<Usage>;
  */
 export type ReadAccounts = (usage: Usage, policy: Policy) => Promise<AccountView | null>;
 import type { AccountView } from "../../shared/guard/zerosub.ts";
+import { QUOTA_FAILURE } from "../../shared/guard/transient.ts";
 import {
   isPending, protects, resetReady, sessionWindow, timestamp, usedPct,
   type Agent, type Pause, type Policy, type State, type Usage,
@@ -287,7 +288,7 @@ export class Engine {
   quotaFailure(agentId: string, message: string, turnId: string | null = null) {
     // Provider rejection can win the race against the usage polling interval.
     // Only rate/quota failures qualify; ordinary errors must never restart work.
-    if (/usage limit|rate.?limit|hit your limit|quota|limit reached|exceeded.*limit|limit.*exceeded|too many requests/i.test(message)) {
+    if (QUOTA_FAILURE.test(message)) {
       this.quotaFailures.set(agentId, { at: new Date(this.now()).toISOString(), turnId });
     }
   }
@@ -888,7 +889,7 @@ export class Engine {
         const failureAt = this.quotaFailures.get(agent.id)?.at;
         if (failureAt && (timestamp(agent.lastUserMessageAt) ?? 0) > timestamp(failureAt)!) this.quotaFailures.delete(agent.id);
         const quotaFailed = (agent.status === "error" || agent.status === "idle") && (
-          this.quotaFailures.has(agent.id) || (agent.lastError !== undefined && /usage limit|rate.?limit|hit your limit|quota|limit reached|exceeded.*limit|limit.*exceeded|too many requests/i.test(agent.lastError)));
+          this.quotaFailures.has(agent.id) || (agent.lastError !== undefined && QUOTA_FAILURE.test(agent.lastError)));
         if (quotaFailed && state.pauses.some(p => p.agentId === agent.id && p.wasQuotaFailure && p.lastUserMessageAt === (agent.lastUserMessageAt ?? null))) continue;
         const nativeEnabled = !!this.processes && policy.includeNativeSubagents && ["claude", "codex"].includes(agent.provider);
         if (agent.archivedAt || agent.status === "closed" || (!nativeEnabled && agent.pendingPermissions?.length) ||
