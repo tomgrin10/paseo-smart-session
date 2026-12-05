@@ -476,6 +476,16 @@ test("ordinary errors never restart; a quota rejection at 100% is resumed", asyn
   f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick(); assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
   assert.deepEqual(f.calls.stopped, []); f.reset(); await f.engine.tick(); assert.deepEqual(f.calls.sent, ["a"]);
 });
+for (const message of ["You've hit your 5-hour limit · resets 3pm (UTC)", "You’ve hit your weekly limit · resets Mon 9am"]) {
+  test(`a failed turn reporting "${message}" is a quota failure`, async t => {
+    const f = await fixture(t); f.agents[0].status = "error"; f.engine.quotaFailure("a", message); await f.engine.tick();
+    assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
+  });
+  test(`an errored session whose lastError is "${message}" is a quota failure`, async t => {
+    const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].lastError = message;
+    await f.engine.tick(); assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
+  });
+}
 test("cancelled quota-error continuation cannot be recreated from a persistent lastError", async t => {
   const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].lastError = "usage limit reached";
   await f.engine.tick(); await f.engine.cancelResume("a"); await f.engine.tick();
