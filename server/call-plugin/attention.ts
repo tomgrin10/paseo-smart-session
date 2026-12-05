@@ -1,14 +1,16 @@
-import type { CallPlugin } from "./call-plugin/index.ts";
+// Vendored from paseo-plugin-kit v0.4.0-beta.1 (call-plugin/attention.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
+import type { CallPlugin } from "./index.ts";
 
 /**
  * Hands the few items that need a person to Follow-up's Needs you (`follow.attention-set`), when Follow-up is there.
  *
- * Smart Session works the same without Follow-up (`attention-works-without-follow-up`, AGENTS.md): only an `ok` answer
- * makes `taken()` name an item, and only a taken item may lose its own loud surface. `absent` (not installed, or too old
- * for the RPC) and `unknown` (timeout, no connection, an error) leave every surface as it was.
+ * A plugin works the same without Follow-up: only an `ok` answer makes `taken()` name an item, and only a taken item may
+ * lose the plugin's own loud surface. `absent` (not installed, or too old for the RPC) and `unknown` (timeout, no
+ * connection, an error) leave every surface as it was.
  *
  * No polling: a set is sent when it changes, and resent at half the TTL only while it holds an item, so a row Follow-up
- * shows never outlives this process by more than the TTL. Each send replaces the whole set; [] clears it.
+ * shows never outlives the plugin by more than the TTL. Each send replaces the whole set; [] clears it. `hold()` stops the
+ * resends without clearing (the plugin stopped knowing, e.g. it stopped sampling): the rows then expire on their own.
  */
 export interface AttentionItem {
   key: string;
@@ -51,6 +53,7 @@ export class AttentionReporter {
   private again = false;
   private resend: { cancel(): void } | null = null;
   private stopped = false;
+  private held = false;
   /** The last outcome, for diagnostics: "ok", "absent", "unknown", or null before the first send. */
   lastStatus: "ok" | "absent" | "unknown" | null = null;
 
@@ -68,6 +71,7 @@ export class AttentionReporter {
   /** The current set. Sends only when it differs from what was last sent (the first call always sends, clearing leftovers). */
   update(items: readonly AttentionItem[]): Promise<void> {
     if (this.stopped) return Promise.resolve();
+    this.held = false;
     const sorted = [...items].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     const sig = JSON.stringify(sorted);
     if (sig === this.wantedSig) return this.sending ?? Promise.resolve();
@@ -76,6 +80,14 @@ export class AttentionReporter {
     // A changed set: the items it drops aren't taken any more, whatever Follow-up answers next.
     this.setTaken(new Set([...this.takenKeys].filter(k => sorted.some(i => i.key === k))));
     return this.flush();
+  }
+
+  /** Stops resending until the next `update`; Follow-up drops the rows when their TTL runs out. */
+  hold(): void {
+    this.held = true;
+    this.resend?.cancel();
+    this.resend = null;
+    this.wantedSig = null; // the next update sends, even with the same set
   }
 
   stop(): void {
@@ -106,7 +118,7 @@ export class AttentionReporter {
     this.resend?.cancel();
     this.resend = null;
     // While an item is open, resend before Follow-up lets it expire; also retries an `unknown` answer.
-    if (items.length > 0) this.resend = this.setTimer(() => { this.resend = null; if (this.sentSig === this.wantedSig) void this.flush(); }, Math.floor(this.ttlMs / 2));
+    if (items.length > 0 && !this.held) this.resend = this.setTimer(() => { this.resend = null; if (this.sentSig === this.wantedSig) void this.flush(); }, Math.floor(this.ttlMs / 2));
   }
 
   private setTaken(next: ReadonlySet<string>) {

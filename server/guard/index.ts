@@ -52,7 +52,7 @@ import { readZeroSub, zerosubInstallId } from "./zerosub.ts";
 import { accountView } from "../../shared/guard/zerosub.ts";
 import { limitNotice, turnRows, type TurnRow } from "../../shared/guard/limit-notice.ts";
 import { pluginCaller, PluginUnreachableError, type CallPlugin } from "../call-plugin/index.ts";
-import { AttentionReporter } from "../attention.ts";
+import { AttentionReporter } from "../call-plugin/attention.ts";
 import { guardAttentionItems } from "../../shared/guard/attention.ts";
 
 /** How many timeline rows to read back for a finished turn's limit notice (as ZeroSub). */

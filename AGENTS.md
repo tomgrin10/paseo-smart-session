@@ -452,7 +452,7 @@
   for users is `docs/session-guard.md`.
 - **Invariant: Smart Session works the same without Follow-up (`attention-works-without-follow-up`).** A hold in
   `attention` (the guard can't continue it alone) goes to Follow-up's Needs you through `follow.attention-set`
-  (`server/attention.ts`, `shared/guard/attention.ts`, kit `call-plugin`). Only an `ok` answer puts its key in the
+  (`shared/guard/attention.ts`, kit `call-plugin` with its `attention.ts`). Only an `ok` answer puts its key in the
   status's `inbox`, and only then does the workspace badge leave it to that row (`badgePauses`); the pill, the chat card
   and Pause at the limit's screen never change. `absent` (Follow-up missing or too old) and `unknown` (timeout, no
   connection, an error) leave everything as it was. A normal plan-limit pause is never sent. No polling: the set goes

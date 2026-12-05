@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AttentionReporter, type AttentionItem } from "./server/attention.ts";
+import { AttentionReporter, type AttentionItem } from "./server/call-plugin/attention.ts";
 import { pluginCaller, type CallPlugin, type InvokePluginRpc } from "./server/call-plugin/index.ts";
 import { badgePauses, guardAttentionItems } from "./shared/guard/attention.ts";
 import { heldBadge } from "./shared/guard/row-badge.ts";
