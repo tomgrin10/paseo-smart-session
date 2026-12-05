@@ -374,6 +374,7 @@ export function compactionInstructions(request: {
   const parts = [
     "/compact",
     `Preserve: the current goal, the step in progress and its exact next action, decisions already made and why, and every approach already tried and rejected.`,
+    `Keep verbatim, character for character: every exact command the task relies on, including the Commands section of the state file.`,
     `Discard: file contents already read, superseded plans, and tool output that has been acted on.`,
     `Reason for compacting now: ${request.reason}`,
   ];
