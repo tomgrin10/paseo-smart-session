@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { named, readSettings } from "./hooklib/context.mjs";
 export { named };
 import { defer, readLedger } from "./hooklib/asks.mjs";
+import { LARGE_FILE_BYTES, appendArchive, applyCheckpoint, archivePath, byteLength, parseState, renderState } from "./hooklib/state.mjs";
 
 /** The tools that act on the calling session and need its agent id. */
 export const AGENT_SCOPED = new Set(["context_status", "checkpoint", "request_compaction", "defer_compaction", "publish_as", "publish_as_settings", "report_issue", "report_send"]);
@@ -67,39 +68,6 @@ export function agentTools(context) {
   /** A deferral is an answer with a deadline, not an escape hatch; hence the cap. */
   const DEFAULT_DEFER_MINUTES = 20;
   const MAX_DEFER_MINUTES = 60;
-
-  const SECTIONS = ["Goal", "Plan", "Current step", "Decisions", "Dead ends", "Key facts"];
-
-  /** Sections that accumulate rather than being replaced. */
-  const APPEND_ONLY = new Set(["Decisions", "Dead ends", "Key facts"]);
-
-  function parseState(text) {
-    const sections = new Map(SECTIONS.map((name) => [name, []]));
-    let current = null;
-    for (const line of text.split("\n")) {
-      const heading = /^##\s+(.+?)\s*$/.exec(line);
-      if (heading !== null) {
-        current = sections.has(heading[1]) ? heading[1] : null;
-        continue;
-      }
-      if (current !== null) sections.get(current).push(line);
-    }
-    for (const [name, lines] of sections) {
-      while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
-      while (lines.length > 0 && lines[0].trim() === "") lines.shift();
-      sections.set(name, lines);
-    }
-    return sections;
-  }
-
-  function renderState(sections) {
-    const parts = [`# Task state`, `_Updated ${new Date().toISOString()}_`, ""];
-    for (const name of SECTIONS) {
-      const lines = sections.get(name) ?? [];
-      parts.push(`## ${name}`, lines.length === 0 ? "_(empty)_" : lines.join("\n"), "");
-    }
-    return parts.join("\n");
-  }
 
   function writeAtomic(path, text) {
     mkdirSync(dirname(path), { recursive: true });
@@ -326,7 +294,7 @@ export function agentTools(context) {
 
     checkpoint: {
       description:
-        "Write this session's durable task state to disk, so that compaction — or a crash, or a handoff — costs nothing. Call it after finishing a plan step, after a subagent returns, and whenever you learn something you would hate to rediscover. Record POINTERS, not payloads: 'src/foo.ts:120 is where the retry lives', never the file's contents. Re-reading a file after compaction is cheap; re-deriving a conclusion is not. Decisions, dead ends and key facts accumulate; goal, plan and current step are replaced.",
+        "Write this session's durable task state to disk, so that compaction — or a crash, or a handoff — costs nothing. Call it after finishing a plan step, after a subagent returns, and whenever you learn something you would hate to rediscover. Record POINTERS, not payloads: 'src/foo.ts:120 is where the retry lives', never the file's contents. Keep the file small: it is injected after a compaction and must be readable whole. On a long task send current_step with current_step_mode 'append' (newest first; only the newest 5 stay, older ones move to a sibling .archive.md) instead of editing the file by hand. Retire a decision a newer practice replaced with supersedes. Put every exact command you rely on in commands, by name: replaced in place, shown verbatim after each compaction. Goal and plan are replaced; decisions, dead ends and key facts accumulate.",
       inputSchema: {
         type: "object",
         properties: {
@@ -336,10 +304,22 @@ export function agentTools(context) {
             type: "string",
             description: "What you are doing right now AND the exact next action, so a fresh reader could continue without guessing.",
           },
+          current_step_mode: {
+            type: "string",
+            enum: ["replace", "append"],
+            description:
+              "'replace' (default) overwrites Current step. 'append' adds current_step as a new dated entry on top and keeps the newest 5; older entries move to the sibling .archive.md.",
+          },
           decisions: {
             type: "array",
             items: { type: "string" },
             description: "Decisions made and WHY. Appended, dated. The reason matters more than the decision.",
+          },
+          supersedes: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Words from each existing decision a newer one replaces (case-insensitive). A match that hits exactly one decision moves it to the archive; none or several retires nothing and says so. Applied before decisions are added.",
           },
           dead_ends: {
             type: "array",
@@ -350,7 +330,21 @@ export function agentTools(context) {
           key_facts: {
             type: "array",
             items: { type: "string" },
-            description: "Pointers worth keeping: file:line locations, commands, gotchas. Appended. Pointers, not contents.",
+            description: "Pointers worth keeping: file:line locations, gotchas. Appended. Pointers, not contents. Exact commands go in commands.",
+          },
+          commands: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string", description: "A short stable name, e.g. 'push'. The same name replaces the earlier command." },
+                command: { type: "string", description: "The exact command, as it must be typed. Empty removes the named command." },
+              },
+              required: ["name", "command"],
+              additionalProperties: false,
+            },
+            description:
+              "Exact commands the task relies on (a push that needs a particular credential form, a test invocation), keyed by name and replaced in place, never appended. Shown verbatim after every compaction.",
           },
         },
         additionalProperties: false,
@@ -360,34 +354,23 @@ export function agentTools(context) {
         const sections = parseState(existsSync(path) ? readFileSync(path, "utf8") : "");
         const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
 
-        const replacements = { Goal: args.goal, Plan: args.plan, "Current step": args.current_step };
-        for (const [name, value] of Object.entries(replacements)) {
-          if (typeof value === "string" && value.trim() !== "") sections.set(name, [value.trim()]);
-        }
-
-        const additions = { Decisions: args.decisions, "Dead ends": args.dead_ends, "Key facts": args.key_facts };
-        let added = 0;
-        for (const [name, values] of Object.entries(additions)) {
-          if (!Array.isArray(values)) continue;
-          const lines = sections.get(name) ?? [];
-          for (const value of values) {
-            const text = String(value).trim();
-            if (text === "") continue;
-            // Key facts are pointers and repeat naturally; a duplicate is noise.
-            if (name === "Key facts" && lines.some((line) => line.endsWith(text))) continue;
-            lines.push(APPEND_ONLY.has(name) && name !== "Key facts" ? `- [${stamp}] ${text}` : `- ${text}`);
-            added += 1;
-          }
-          sections.set(name, lines);
-        }
-
-        writeAtomic(path, renderState(sections));
+        const { added, archived, notes } = applyCheckpoint(sections, args, stamp);
+        // The archive first: a crash in between duplicates an entry there rather than losing it.
+        appendArchive(archivePath(path), archived);
+        const text = renderState(sections);
+        writeAtomic(path, text);
 
         const missing = ["Goal", "Current step"].filter((name) => (sections.get(name) ?? []).length === 0);
-        const lines = [`Task state written to ${path} (${added} new entr${added === 1 ? "y" : "ies"}).`];
+        const lines = [`Task state written to ${path} (${added} new entr${added === 1 ? "y" : "ies"}).`, ...notes];
         if (missing.length > 0) {
           lines.push(
             `Still empty: ${missing.join(" and ")}. A state file without those cannot be continued from — fill them on your next checkpoint.`,
+          );
+        }
+        const size = byteLength(text);
+        if (size > LARGE_FILE_BYTES) {
+          lines.push(
+            `The file is ${Math.round(size / 1024)} KB, too big to re-read after a compaction. Shrink it: append Current step entries (current_step_mode 'append') so old ones move to the archive, and retire stale decisions with supersedes.`,
           );
         }
         return lines.join(" ");

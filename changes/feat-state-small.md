@@ -1,0 +1,4 @@
+- An agent's task state stays small: each step can be added as a dated entry, only the newest five stay in the file, and older ones move to a sibling archive file.
+- An agent can retire a decision that a newer one replaced, so an old rule no longer outranks the current practice after a compaction.
+- Task state has a Commands section: exact commands kept by name and replaced in place, and the compaction summary is asked to keep them verbatim.
+- After a compaction the agent sees its goal, commands and newest steps right away (at most 8 KB), and a warning when its state file is over 30 KB.
