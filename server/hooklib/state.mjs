@@ -30,7 +30,21 @@ export const LARGE_FILE_BYTES = 30 * 1024;
 /** How many of the newest Current-step entries the injected head carries. */
 export const HEAD_CURRENT_STEPS = 3;
 
-const FENCE = /^\s*(`{3,}|~{3,})/;
+/** A fence opener: its character and length, or null. */
+export function fenceOpener(line) {
+  const match = /^\s*(`{3,}|~{3,})/.exec(line);
+  return match === null ? null : { char: match[1][0], length: match[1].length };
+}
+
+/**
+ * Whether `line` closes the fence `open` started: the same character, at least as long, and nothing after it but
+ * spaces (CommonMark). A shorter run, or one with text after it, is content: a command that writes markdown holds
+ * three-backtick lines inside its four-backtick fence.
+ */
+export function closesFence(line, open) {
+  const match = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+  return match !== null && match[1][0] === open.char && match[1].length >= open.length;
+}
 
 /**
  * Sections by name, plus any section this version does not know, kept verbatim and
@@ -44,7 +58,6 @@ export function parseState(text) {
   let current = null;
   let fence = null;
   for (const line of text.split("\n")) {
-    const opener = FENCE.exec(line);
     if (fence === null) {
       const heading = /^##\s+(.+?)\s*$/.exec(line);
       if (heading !== null) {
@@ -53,8 +66,8 @@ export function parseState(text) {
         if (!order.includes(current)) order.push(current);
         continue;
       }
-      if (opener !== null) fence = opener[1][0];
-    } else if (opener !== null && opener[1][0] === fence) {
+      fence = fenceOpener(line);
+    } else if (closesFence(line, fence)) {
       fence = null;
     }
     if (current !== null) sections.get(current).push(line);
@@ -96,8 +109,8 @@ export function entriesOf(lines) {
     const starts = fence === null && /^- /.test(line);
     if (starts || entries.length === 0) entries.push([line]);
     else entries[entries.length - 1].push(line);
-    const opener = FENCE.exec(line);
-    if (opener !== null) fence = fence === null ? opener[1][0] : opener[1][0] === fence ? null : fence;
+    if (fence === null) fence = fenceOpener(line);
+    else if (closesFence(line, fence)) fence = null;
   }
   return entries
     .map((entry) => {
@@ -134,14 +147,14 @@ export function parseCommands(lines) {
         name = heading[1];
         continue;
       }
-      const opener = /^(`{3,})/.exec(line);
+      const opener = fenceOpener(line);
       if (opener !== null && name !== null) {
-        fence = opener[1];
+        fence = opener;
         body = [];
       }
       continue;
     }
-    if (line.startsWith(fence) && line.slice(fence.length).trim() === "") {
+    if (closesFence(line, fence)) {
       commands.set(name, body.join("\n"));
       fence = null;
       name = null;

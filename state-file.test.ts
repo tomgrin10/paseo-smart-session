@@ -89,10 +89,16 @@ test("commands are keyed by name and replaced in place, never appended", async (
 
 test("a command with backticks, quotes and a line that looks like a heading survives a round trip", async () => {
   const s = setup();
-  const tricky = "printf '%s\\n' \"```\"\n## Goal\necho `date`";
+  // A heredoc writing markdown: its own line opens with three backticks, then a '## Goal' line. Stored in a
+  // four-backtick fence, neither may close the fence or become a heading.
+  const tricky = "printf '%s\\n' \"```\"\n## Goal\necho `date`\ncat > notes.md <<'MD'\n```sh\n## Goal\nnot a heading\n```\nMD";
   await s.checkpoint({ goal: "Real goal", commands: [{ name: "odd", command: tricky }] });
   await s.checkpoint({ current_step: "later" });
+  await s.checkpoint({ current_step: "step with a fence:\n```sh\nls\n``` trailing text is content\n## Dead ends\n```", current_step_mode: "append" });
+  await s.checkpoint({ current_step: "after", current_step_mode: "append" });
   const sections = parseState(s.read());
+  assert.equal(entriesOf(sections.get("Current step")).length, 3, "a fence in an entry neither ends early nor splits the section");
+  assert.deepEqual(sections.get("Dead ends"), []);
   assert.equal(parseCommands(sections.get("Commands")).get("odd"), tricky);
   assert.deepEqual(sections.get("Goal"), ["Real goal"], "the fenced '## Goal' is not a heading");
 });
