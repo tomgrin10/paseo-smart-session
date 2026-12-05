@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.3.0 (report-issue/redact.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0-beta.1 (report-issue/redact.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
 /**
  * Redaction for issue reports (invariant `report-issue-never-carries-secrets`). Every field an issue carries goes
  * through one `Redactor`, so the agent's words, the diagnostics and the log lines are cleaned by the same rules:

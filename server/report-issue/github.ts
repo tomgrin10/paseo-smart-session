@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.3.0 (report-issue/github.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0-beta.1 (report-issue/github.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
 /**
  * GitHub for issue reports, through the reporter's own auth (injected; Follow-up passes its in-process client, so no
  * process is spawned). Reads: who the reporter is, whether a repository is public, likely duplicates. Writes, only
