@@ -31,6 +31,8 @@ const short = (id: string) => id.slice(0, 8);
 const protectionWord = (override: boolean | undefined) => (override === undefined ? "default" : override ? "on" : "off");
 
 /** Shown while a session is held in the foreground because its provider process couldn't be confirmed as its own. */
+/** Paseo's idle runtime collector unloads a session after this long without activity (fixed in 0.18). */
+const IDLE_RUNTIME_COLLECT_MS = 60 * 60_000;
 const FALLBACK_ERROR = process.platform === "linux"
   ? "Native worker protection could not confirm ownership of a provider process, so that session is held in the foreground (its native subagents are not frozen)."
   : "Native worker protection requires Linux, so sessions are held in the foreground. Turn it off to stop this notice.";
@@ -715,14 +717,26 @@ export class Engine {
         if (pause.manualResume && pause.phase === "attention") continue;
         const agent = byId.get(pause.agentId);
         const restarted = !!currentDaemon && !!pause.daemonIdentity && currentDaemon !== pause.daemonIdentity;
-        if (restarted && agent?.status === "closed" && !agent.archivedAt && !pause.demo && !pause.stoppedByUser &&
+        // Paseo unloads a runtime that has been idle for an hour, in this same daemon, and a
+        // wait for the reset usually outlasts that. Its close looks like a person's, so it is
+        // told apart by the idle collector's own rule: no activity for its whole idle period.
+        const idleCollected = !restarted && !pause.closedOnRestart && !pause.suspension && pause.phase === "waiting" &&
+          agent?.status === "closed" && this.now() - (timestamp(agent.updatedAt) ?? Infinity) >= IDLE_RUNTIME_COLLECT_MS;
+        if ((restarted || idleCollected) && agent?.status === "closed" && !agent.archivedAt && !pause.demo && !pause.stoppedByUser &&
           !pause.manualResume && agent.provider === pause.provider && (agent.lastUserMessageAt ?? null) === pause.lastUserMessageAt &&
           protects(policy, state.overrides, pause.agentId)) {
-          // Graceful shutdown persists closed snapshots. Only a changed daemon
-          // identity permits reopening one; a user close in this daemon cancels.
+          // Graceful shutdown persists closed snapshots. Only a changed daemon identity, or
+          // the idle collector, permits reopening one; a user close in this daemon cancels.
           if (pause.suspension) { await this.processes!.resume(pause.suspension); delete pause.suspension; }
-          pause.closedOnRestart = true; pause.restartRecovery = true; pause.phase = "waiting"; pause.settledAt = null;
-          pause.note = "Paseo closed its workers during restart. This conversation will reopen after the quota resets.";
+          pause.closedOnRestart = true; pause.phase = "waiting"; pause.settledAt = null;
+          if (restarted) {
+            pause.restartRecovery = true;
+            pause.note = "Paseo closed its workers during restart. This conversation will reopen after the quota resets.";
+          } else {
+            this.trace(`idle-collected ${pause.agentId} pause ${short(pause.id)} kept`);
+            pause.note = "Paseo unloaded this idle session. This conversation will reopen after the quota resets.";
+          }
+          changed = true;
         }
         if (currentDaemon && pause.daemonIdentity !== currentDaemon) { pause.daemonIdentity = currentDaemon; changed = true; }
         // A person's message joins a waiting hold rather than ending it (below). Anything

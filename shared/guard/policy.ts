@@ -142,6 +142,8 @@ export interface Agent {
   pendingPermissions?: readonly unknown[];
   labels?: Record<string, string>;
   lastError?: string;
+  /** The daemon's last activity time: unchanged when its idle collector closes the session. */
+  updatedAt?: string | null;
 }
 export interface UsageWindow {
   id: string; usedPct?: number | null; remainingPct?: number | null; resetsAt?: string | null;

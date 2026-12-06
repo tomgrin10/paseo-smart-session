@@ -607,6 +607,41 @@ test("closing or archiving a session in the same daemon does not authorize reope
     assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []);
   }
 });
+test("a quota hold outlives Paseo unloading the idle session, and continues the same conversation after reset", async t => {
+  // Live 2026-12-06: the idle collector closed a session an hour into its quota wait, the guard
+  // read the close as a person's and cancelled, and nothing continued at the reset.
+  const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].updatedAt = iso(base);
+  f.engine.quotaFailure("a", "You've hit your 5-hour limit · resets 2am (America/Toronto)"); await f.engine.tick();
+  const held = (await f.store.read()).pauses[0]; assert.equal(held.phase, "waiting"); assert.equal(held.wasQuotaFailure, true);
+  f.time(base + 61 * 60_000); f.agents[0].status = "closed"; await f.engine.tick();
+  const kept = (await f.store.read()).pauses[0];
+  assert.equal(kept.phase, "waiting"); assert.equal(kept.closedOnRestart, true); assert.notEqual(kept.restartRecovery, true);
+  assert.match(kept.note ?? "", /unloaded this idle session/); assert.deepEqual(f.calls.sent, []);
+  f.reset(); await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [held.id]);
+});
+test("a session closed in this daemon before the idle collector could have closed it still cancels its hold", async t => {
+  for (const idleMinutes of [5, 59]) {
+    const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].updatedAt = iso(base);
+    f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick();
+    f.time(base + idleMinutes * 60_000); f.agents[0].status = "closed"; await f.engine.tick();
+    f.reset(); await f.engine.tick();
+    assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []);
+  }
+});
+test("an idle-collected hold still gives way to archiving, a new message, or turning protection off", async t => {
+  for (const change of ["archived", "message", "off"]) {
+    const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].updatedAt = iso(base);
+    f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick();
+    f.time(base + 61 * 60_000); f.agents[0].status = "closed"; await f.engine.tick();
+    if (change === "archived") f.agents[0].archivedAt = iso(base + 62 * 60_000);
+    if (change === "message") { f.agents[0].status = "idle"; f.agents[0].lastUserMessageAt = iso(base + 62 * 60_000); }
+    if (change === "off") await f.engine.cancelResume("a");
+    await f.engine.tick(); f.reset(); await f.engine.tick(); await f.engine.tick();
+    if (change === "message") assert.deepEqual(f.calls.sent, ["a"], "a message joins the hold and runs after the reset");
+    else { assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []); }
+  }
+});
 test("a running session at the limit whose native ownership can't be confirmed is still paused, in the foreground", async t => {
   // Live 2026-11-11: two provider processes carried the agent's id, discover() returned null,
   // and the session ran on past the limit with no pause at all.
