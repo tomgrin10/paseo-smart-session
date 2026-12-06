@@ -115,6 +115,8 @@ On Linux, Claude and Codex sessions pause in place together with their native su
 
 With ZeroSub, a held session moves to an account with room. If its background jobs hold the move back, it waits up to 10 minutes for them to end (or for its own reset, when that comes sooner), then the jobs are stopped and it moves. The agent is told which jobs to start again. Its workspace label and row say why it's still held, and **Move now** does it at once ([details](docs/session-guard.md#with-zerosub)).
 
+With [Follow-up](https://github.com/tomgrin10/paseo-follow-up) installed, a paused session that needs a look shows in its Needs you, and the Check session badge, pill and red held count leave it to that row ([details](docs/session-guard.md#with-follow-up)). Without Follow-up nothing changes.
+
 See the [guide](docs/session-guard.md) for timing and limits.
 
 On a phone, the pill opens as a sheet and every screen fits one column.

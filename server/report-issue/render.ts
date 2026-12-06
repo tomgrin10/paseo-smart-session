@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0-beta.2 (report-issue/render.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0 (report-issue/render.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
 /**
  * The issue's shape: which fields each kind needs, the body template, the diagnostics block, and the prefilled
  * "new issue" link for reporters without GitHub auth. Pure: everything here is already redacted by the caller.

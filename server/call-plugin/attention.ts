@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0-beta.1 (call-plugin/attention.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0 (call-plugin/attention.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
 import type { CallPlugin } from "./index.ts";
 
 /**

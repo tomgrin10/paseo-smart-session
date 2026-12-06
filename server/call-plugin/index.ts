@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0-beta.1 (call-plugin/index.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
+// Vendored from paseo-plugin-kit v0.4.0 (call-plugin/index.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
 // Asking another plugin something, server to server, without ever reading "couldn't ask" as "has nothing".
 //
 // Paseo lets one plugin's server call another's RPC through the daemon client (`invokePluginRpc`). The other plugin
