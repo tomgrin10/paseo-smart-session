@@ -1,0 +1,1 @@
+- Pause at the limit now recognizes Claude's "You've hit your 5-hour limit" and "weekly limit" errors, so a session whose turn failed at the limit is continued after the reset instead of staying stopped.
