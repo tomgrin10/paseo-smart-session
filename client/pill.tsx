@@ -29,7 +29,7 @@ import { enrolmentState } from "../shared/governor";
 import type { AgentDirectory } from "./agents";
 import { Ring, toneFill } from "./charts";
 import { subscribeDisplay } from "./display";
-import { governedPause, guardSnapshot, subscribeGuard } from "./guard/status";
+import { guardSnapshot, pillPause, subscribeGuard } from "./guard/status";
 import { describePill, pillPresentation, pillVisible } from "./pill-view";
 import { pillSnapshot, refreshPills, state as currentState, subscribePills } from "./pill-store";
 import { makeContextPopover } from "./popover";
@@ -48,7 +48,7 @@ function makeIcon(agents: AgentDirectory) {
     useSyncExternalStore(agents.subscribe, agents.version, agents.version);
     const agentId = props.context === "agent" ? props.agentId : "";
     const c = props.theme.colors;
-    const pause = governedPause(status, agentId);
+    const pause = pillPause(status, agentId);
     if (pause !== undefined) {
       const stuck = pause.phase === "attention";
       return <Icon name={stuck ? "TriangleAlert" : "Pause"} size={props.size} color={stuck ? c.statusDanger : c.statusWarning} />;

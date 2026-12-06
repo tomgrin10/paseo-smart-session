@@ -51,6 +51,9 @@ import { logHolds } from "../account-log.ts";
 import { readZeroSub, zerosubInstallId } from "./zerosub.ts";
 import { accountView } from "../../shared/guard/zerosub.ts";
 import { limitNotice, turnRows, type TurnRow } from "../../shared/guard/limit-notice.ts";
+import { pluginCaller, PluginUnreachableError, type CallPlugin } from "../call-plugin/index.ts";
+import { AttentionReporter } from "../call-plugin/attention.ts";
+import { guardAttentionItems } from "../../shared/guard/attention.ts";
 
 /** How many timeline rows to read back for a finished turn's limit notice (as ZeroSub). */
 const NOTICE_ROWS = 40;
@@ -86,6 +89,8 @@ export interface GuardDependencies {
   processes?: ProcessControl;
   readAccounts?: ReadAccounts;
   transient?: Pick<RecoveryOptions, "now" | "schedule" | "log">;
+  /** Cross-plugin calls (tests stand in for Follow-up here). */
+  callPlugin?: CallPlugin;
 }
 
 export function contributeGuard(server: PluginServerContext, options: GuardDependencies = {}): () => Promise<void> {
@@ -135,8 +140,25 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     return runtime;
   });
 
+  // A hold that needs a person also goes to Follow-up's Needs you when Follow-up is there; without it nothing changes
+  // (`attention-works-without-follow-up`). Only the governing process reports: it is the one that writes the state.
+  const callPlugin: CallPlugin = options.callPlugin ?? pluginCaller(async (plugin, method, input) => {
+    let reached = false;
+    try {
+      return await connect(async (client) => {
+        reached = true;
+        if (!client.invokePluginRpc) throw new PluginUnreachableError("Plugin runtime API is unavailable.");
+        return client.invokePluginRpc(plugin, method, input);
+      });
+    } catch (error) {
+      // Never reached a connection (stopping, failed open, backoff): couldn't ask, never "nothing there".
+      if (!reached) throw new PluginUnreachableError(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  });
+  const attention = new AttentionReporter({ source: PLUGIN_ID, call: callPlugin });
   // Every hold that starts or ends is logged for account use (`holds-YYYY-MM.jsonl`).
-  const store = new Store(guardDataDir(), (previous, next) => void logHolds(previous, next));
+  const store = new Store(guardDataDir(), (previous, next) => { void logHolds(previous, next); void attention.update(guardAttentionItems(next)); });
   // Only the CLI login's Claude report: Paseo 0.16 lists every login's as `claude` (`cliOnlyUsage`).
   const readUsage = async (client: GuardClient): Promise<Usage> =>
     withRecordedUsage(cliOnlyUsage(await client.listProviderUsage(), await cliLoginHash().catch(() => null), sha256), await freshestUsage().catch(() => null));
@@ -172,6 +194,7 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     }
     try {
       await engine.recover();
+      void store.read().then(state => attention.update(guardAttentionItems(state.pauses)), () => undefined);
       governor = "active";
       lockError = null;
     } catch {
@@ -335,6 +358,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
       error: lockError ?? settingsError ?? stateError ?? (active ? (engine.error ?? engine.timelineError ?? labels.error) : null),
       pauses: state.pauses,
       overrides: state.overrides,
+      // Keys Follow-up confirmed it shows in Needs you; the workspace badge leaves those to it.
+      inbox: active ? [...attention.taken()] : [],
       policy,
       providers: providerRows(policy),
     };
@@ -440,6 +465,7 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
 
   return async () => {
     stopped = true;
+    attention.stop();
     if (timer !== null) clearTimeout(timer);
     timer = null;
     removeSettings();

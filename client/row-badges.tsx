@@ -14,6 +14,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { formatMoment } from "../shared/forecast.ts";
 import { isPending } from "../shared/guard/policy.ts";
 import { accountBadge, heldBadge, type RowBadgeView } from "../shared/guard/row-badge.ts";
+import { badgePauses } from "../shared/guard/attention.ts";
 import type { AgentDirectory } from "./agents.ts";
 import { guardSnapshot, subscribeGuard } from "./guard/status.ts";
 import { subscribeSubscriptions, subscriptionsSnapshot } from "./subscriptions.ts";
@@ -51,7 +52,8 @@ export function contributeRowBadges(client: PluginClientContext, agents: AgentDi
     useAgents();
     // Only holds this process governs, as on the pill: another governor draws its own.
     if (status === null || status.governor !== "active") return null;
-    const here = status.pauses.filter((pause) => isPending(pause) && workspaceOf(pause.agentId, pause.workspaceId) === workspaceId);
+    // An `attention` hold Follow-up shows in Needs you is left to that row (`badgePauses`); without Follow-up `inbox` is empty.
+    const here = badgePauses(status.pauses, new Set(status.inbox ?? [])).filter((pause) => isPending(pause) && workspaceOf(pause.agentId, pause.workspaceId) === workspaceId);
     const now = Date.now();
     const view = heldBadge(here, now, (iso) => formatMoment(iso, now));
     return view === null ? null : <Badge icon="Pause" label={view.label} tone={view.tone} accessibilityLabel={view.accessibilityLabel} />;
