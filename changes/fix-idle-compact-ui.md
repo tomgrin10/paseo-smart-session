@@ -1,1 +1,0 @@
-- Settings → Smart Compact: clearer wording for Compact before the prompt cache expires, and its size setting is now called Minimum session size.

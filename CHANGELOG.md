@@ -2,6 +2,32 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.0 (2026-12-06)
+
+Smart Compact can compact an idle session before its prompt cache expires, an agent's task state stays small enough to read whole, and with Follow-up a paused session that needs a look shows in its Needs you.
+
+### Compact before the prompt cache expires
+
+- New setting, off by default: Settings → Smart Compact → Compact before the prompt cache expires. An idle session of 100k tokens or more is compacted a minute before its prompt cache expires, so your next message re-reads a short summary.
+- The prompt cache lifetime is read from each session (5 minutes until known), or set to 5 minutes or 1 hour. Minimum session size is a setting too. Last compaction in the pill says "before the prompt cache expired".
+
+### Task state stays small
+
+- Each step can be added as a dated entry. Only the newest five stay in the file; older ones move to a sibling archive file.
+- An agent can retire a decision that a newer one replaced, so an old rule no longer outranks the current practice after a compaction.
+- Task state has a Commands section: exact commands kept by name and replaced in place, and the compaction summary is asked to keep them verbatim.
+- After a compaction the agent sees its goal, commands and newest steps right away (at most 8 KB), and is warned when its state file is over 30 KB.
+
+### With Follow-up
+
+- A paused session that needs a look shows in Follow-up's Needs you, and the Check session badge, the pill's Check session and the red held count leave it to that row.
+- A normal hold until the reset never goes there. Without Follow-up, or with a version too old for it, nothing changes.
+
+### Fixed
+
+- Smart Session works again when Paseo listens on several addresses (`daemon.listen` with commas): it connects to the loopback one, or the first, instead of failing every check with "Invalid URL" and never compacting.
+- Bug reports filed by an agent say their kind in the first line, have a Workaround section, skip version rows that say only unknown, and title the issue in plain text.
+
 ## 3.8.1 (2026-11-26)
 
 Smart Compact's "carry on" message now reaches the agent the moment a compaction finishes, and updating a page as the main account works again.
