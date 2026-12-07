@@ -21,6 +21,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { HEAD_CAP_BYTES, LARGE_FILE_BYTES, archivePath, byteLength, stateHead } from "./state.mjs";
 
 export function pluginDir() {
   const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
@@ -62,17 +63,33 @@ export function pointerText(path = statePath(), age = stateAgeSeconds(path)) {
       "Before continuing, write down the goal, the step in progress and its exact next action, decisions made and why, and every approach already tried and rejected — then keep it current, so the next compaction costs nothing."
     );
   }
-  const lines = [
-    `Durable task state for this session is at ${path}. Re-read it before acting. Where it disagrees with the summary above, the file is correct — it was written deliberately; the summary was compressed automatically.`,
+  let text = "";
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    // Unreadable now: the pointer still names the file.
+  }
+  const lead = [
+    `Durable task state for this session is at ${path}. Its head is below. Where it disagrees with the summary above, the file is correct — it was written deliberately; the summary was compressed automatically.`,
   ];
   // A state file older than the work it is supposed to describe is worse than
   // none, because it reads as authoritative. Say so plainly.
   if (age > STALE_AFTER_SECONDS) {
-    lines.push(
+    lead.push(
       `Note: that file was last written ${Math.round(age / 60)} minutes ago, so it may predate recent work. Reconcile it against the summary and update it before continuing.`,
     );
   }
-  return lines.join(" ");
+  const size = byteLength(text);
+  if (size > LARGE_FILE_BYTES) {
+    lead.push(
+      `Warning: the file is ${Math.round(size / 1024)} KB, too big to read whole. Do not read it all: grep the section you need. On your next checkpoint append Current step entries (current_step_mode 'append') and retire stale decisions (supersedes), so it shrinks.`,
+    );
+  }
+  const tail = `Plan, Decisions, Dead ends and Key facts are in the file (older entries in ${archivePath(path)}); read only what you need.`;
+  const frame = `${lead.join(" ")}\n\n\n\n${tail}`;
+  const head = text === "" ? "" : stateHead(text, HEAD_CAP_BYTES - byteLength(frame));
+  if (head === "") return `${lead.join(" ")} Re-read it before acting.`;
+  return `${lead.join(" ")}\n\n${head}\n\n${tail}`;
 }
 
 function pointerPath(sessionId) {

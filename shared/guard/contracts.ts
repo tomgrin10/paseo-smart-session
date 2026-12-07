@@ -27,6 +27,8 @@ export const statusRpc = defineRpc({
     standalone: z.boolean().nullable(),
     checkedAt: z.string().nullable(), error: z.string().nullable(),
     pauses: z.array(PauseSchema), overrides: z.record(z.string(), z.boolean()),
+    /** Item keys Follow-up confirmed it shows in Needs you (`pause:<id>`); absent or [] without Follow-up. */
+    inbox: z.array(z.string()).optional(),
     policy: PolicySchema,
     providers: z.array(ProviderSchema),
   }),

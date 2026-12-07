@@ -7,7 +7,7 @@ import { contextOutlook } from "../shared/forecast.ts";
 import { pausePill } from "../shared/guard/presentation.ts";
 import { profileFor, type Thresholds } from "../shared/thresholds.ts";
 import type { DirectoryAgent } from "./agents.ts";
-import { governedPause, sessionProtection, type GuardStatus } from "./guard/status.ts";
+import { pillPause, sessionProtection, type GuardStatus } from "./guard/status.ts";
 import type { PillState } from "./pill-store.ts";
 
 /** Everything the ring shows about one agent's context, for the icon, label and title. */
@@ -42,13 +42,13 @@ function governing(status: GuardStatus | null): boolean {
  * pill follows its preference and needs at least one of its features on.
  */
 export function pillVisible(agentId: string, pills: Pick<PillState, "compactOn" | "pillOn">, status: GuardStatus | null, displayOn: boolean): boolean {
-  if (governedPause(status, agentId) !== undefined) return true;
+  if (pillPause(status, agentId) !== undefined) return true;
   return displayOn && pills.pillOn && (pills.compactOn || governing(status));
 }
 
 /** The pill's label and title: the pause when there is one, else the context. */
 export function describePill(agentId: string, agent: Pick<DirectoryAgent, "usedTokens" | "maxTokens"> | undefined, pills: Pick<PillState, "enrolled" | "thresholds" | "compactOn">, status: GuardStatus | null, now = Date.now()) {
-  const pause = governedPause(status, agentId);
+  const pause = pillPause(status, agentId);
   if (pause !== undefined && status !== null) {
     const view = pausePill(pause, status.policy, now, (iso) => formatClock(iso));
     return { label: view.label, title: view.title };

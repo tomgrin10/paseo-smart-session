@@ -80,6 +80,10 @@ The pill's icon carries the pause: the context ring normally, an amber pause whi
 
 A disposable, empty session labelled `session_guard_demo=true` can exercise the real native pause/release path through the `smart-session.guard.demo-pause` RPC (`node probe.mjs rpc smart-session.guard.demo-pause '{"agentId":"…"}'`). It must have no user messages, active turn, or pending permissions. Its timeline explicitly says **Test pause**, makes no quota claim, and waits for your action even when capacity resets. The demo never sends a task or changes provider quota reports.
 
+## With Follow-up
+
+When Follow-up is installed, a paused session that needs a look (it changed while held, so it won't continue on its own) also shows in Follow-up's Needs you, and the loud signals leave it to that row: the workspace's "Check session" badge, the pill's "Check session" (it goes back to the context ring) and the red held count in the sidebar. The chat card, the pill's popover and this screen still list it. A normal hold until the reset needs nothing from you and never goes there. Without Follow-up, or with a version too old for it, nothing changes.
+
 ## Timing and persistence
 
 The governor reads `provider.usage.list` through Paseo's own daemon client. For Claude it also uses Smart Session's recorder, which asks Anthropic directly every three minutes: whichever reading the provider produced more recently wins, so a reset is usually confirmed before Paseo's cache refreshes. Claude's `five_hour` and Codex's `session` windows work by default; any other provider reporting a matching window also qualifies. A percentage of remaining capacity is converted when a used percentage is absent. Weekly usage alone does not pause work under the defaults.

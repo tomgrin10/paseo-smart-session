@@ -47,7 +47,7 @@ Agents get these tools:
 | `defer_compaction` | Put off a compaction and record why |
 | `budget_status` | Plan usage, burn rate and reset times, and whether this session pauses at the limit |
 
-The usual flow is `context_status → checkpoint → request_compaction`, then stop or re-read the state and continue. Saved state holds the goal, current step, decisions made and approaches that failed, so a resumed agent neither redoes work nor asks how to continue. In the chat each call is one line ("Saved task state · Cap retries at five", "Asked to compact · …"), and the messages Smart Session sends show as small cards with the full text one press away.
+The usual flow is `context_status → checkpoint → request_compaction`, then stop or re-read the state and continue. Saved state holds the goal, current step, decisions made and approaches that failed, so a resumed agent neither redoes work nor asks how to continue. The file stays small enough to read whole: an agent can add each step as a dated entry (only the newest five stay; older ones move to a sibling `.archive.md`), retire a decision a newer one replaced, and keep the exact commands it relies on in a Commands section, by name, replaced in place. After a compaction the agent is shown the file's head (goal, commands and the newest three steps, at most 8 KB) instead of being asked to re-read it, and is warned when the file has grown past 30 KB. In the chat each call is one line ("Saved task state · Cap retries at five", "Asked to compact · …"), and the messages Smart Session sends show as small cards with the full text one press away.
 
 ![A chat after a compaction: the agent's own compaction request and the continuation as cards, a context manually compacted divider, and one-line rows for Checked plan usage and Put off compacting](docs/media/smart-session-chat.png)
 
@@ -114,6 +114,8 @@ On Linux, Claude and Codex sessions pause in place together with their native su
 ![A pause card in the chat with the time it resumes, Resume now and Dismiss pause, and the Smart Session screen leading with 2 sessions resume at 6:27 AM above the list of paused sessions](docs/media/smart-session-guard.png)
 
 With ZeroSub, a held session moves to an account with room. If its background jobs hold the move back, it waits up to 10 minutes for them to end (or for its own reset, when that comes sooner), then the jobs are stopped and it moves. The agent is told which jobs to start again. Its workspace label and row say why it's still held, and **Move now** does it at once ([details](docs/session-guard.md#with-zerosub)).
+
+With [Follow-up](https://github.com/tomgrin10/paseo-follow-up) installed, a paused session that needs a look shows in its Needs you, and the Check session badge, pill and red held count leave it to that row ([details](docs/session-guard.md#with-follow-up)). Without Follow-up nothing changes.
 
 See the [guide](docs/session-guard.md) for timing and limits.
 
