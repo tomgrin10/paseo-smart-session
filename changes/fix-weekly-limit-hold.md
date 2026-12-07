@@ -1,0 +1,1 @@
+- Pause at the limit now holds a session stopped by the weekly limit (or a per-model weekly cap), not only the 5-hour one, and continues it after that limit resets.

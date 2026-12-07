@@ -642,6 +642,37 @@ test("an idle-collected hold still gives way to archiving, a new message, or tur
     else { assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []); }
   }
 });
+test("a turn refused at the weekly limit is held on the weekly window and continued only after the weekly reset", async t => {
+  // Live 2026-12-06: the weekly window was at 100% and the 5-hour one at 29%. The guard
+  // recognized the refusal but only measured the 5-hour window, so it never held the session.
+  const weekEnd = end + 20 * 3600_000;
+  const reading = (fiveHour: number, weekly: number, weeklyResets = weekEnd): Usage => ({ fetchedAt: iso(now()), providers: [{ providerId: "claude", status: "available",
+    windows: [{ id: "five_hour", usedPct: fiveHour, resetsAt: iso(end) }, { id: "seven_day", usedPct: weekly, resetsAt: iso(weeklyResets) }, { id: "weekly_model:fable", usedPct: 5, resetsAt: iso(weeklyResets) }] }] });
+  let clock = base; const now = () => clock;
+  const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null;
+  f.usage(reading(29, 100));
+  f.engine.quotaFailure("a", "You've hit your weekly limit · resets 12am (America/Toronto)"); await f.engine.tick();
+  const held = (await f.store.read()).pauses[0];
+  assert.equal(held?.phase, "waiting"); assert.equal(held.windowId, "seven_day"); assert.equal(held.anchorResetsAt, iso(weekEnd));
+  // The 5-hour window resetting is not the weekly one: nothing is sent.
+  clock = end + 31_000; f.time(clock); f.usage(reading(0, 100)); await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.sent, []); assert.equal((await f.store.read()).pauses[0].phase, "waiting");
+  clock = weekEnd + 31_000; f.time(clock); f.usage(reading(0, 0, weekEnd + 7 * 24 * 3600_000)); await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [held.id]);
+});
+test("a turn refused while the 5-hour window is full is still held on the 5-hour window", async t => {
+  const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null;
+  f.usage({ fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available",
+    windows: [{ id: "five_hour", usedPct: 100, resetsAt: iso(end) }, { id: "seven_day", usedPct: 100, resetsAt: iso(end + 48 * 3600_000) }] }] });
+  f.engine.quotaFailure("a", "You've hit your 5-hour limit"); await f.engine.tick();
+  assert.equal((await f.store.read()).pauses[0].windowId, "five_hour");
+});
+test("a full weekly window alone does not stop a running turn before the provider refuses one", async t => {
+  const f = await fixture(t);
+  f.usage({ fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available",
+    windows: [{ id: "five_hour", usedPct: 40, resetsAt: iso(end) }, { id: "seven_day", usedPct: 100, resetsAt: iso(end + 48 * 3600_000) }] }] });
+  await f.engine.tick(); assert.deepEqual(f.calls.stopped, []); assert.equal((await f.store.read()).pauses.length, 0);
+});
 test("a running session at the limit whose native ownership can't be confirmed is still paused, in the foreground", async t => {
   // Live 2026-11-11: two provider processes carried the agent's id, discover() returned null,
   // and the session ran on past the limit with no pause at all.

@@ -912,7 +912,7 @@ export class Engine {
           state.pauses.some(p => p.agentId === agent.id && isPending(p))) continue;
         const own = usageOf(agent.id, agent.provider);
         const provider = own.providers.find(p => p.providerId === agent.provider);
-        const window = sessionWindow(provider, policy);
+        const window = sessionWindow(provider, policy, quotaFailed ? this.now() : undefined);
         if (!window || (usedPct(window) ?? -1) < policy.thresholdPct) continue;
         // Past the limit notice it is ZeroSub that switches, by its own rule: leave it be
         // while that rule has an account to move to.
