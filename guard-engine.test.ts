@@ -7,6 +7,7 @@ import { Engine } from "./server/guard/engine.ts";
 import { Store } from "./server/guard/store.ts";
 import { PolicySchema, type Agent, type Policy, type Usage } from "./shared/guard/policy.ts";
 import type { GuardClient } from "./server/guard/client.ts";
+import { QUOTA_FAILURE } from "./shared/guard/transient.ts";
 import type { ProcessControl, Suspension } from "./server/guard/processes.ts";
 import type { PublishTimeline } from "./server/guard/timeline.ts";
 
@@ -475,6 +476,24 @@ test("ordinary errors never restart; a quota rejection at 100% is resumed", asyn
   const f = await fixture(t); f.agents[0].status = "error"; f.engine.quotaFailure("a", "Tool failed"); await f.engine.tick(); assert.equal((await f.store.read()).pauses.length, 0);
   f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick(); assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
   assert.deepEqual(f.calls.stopped, []); f.reset(); await f.engine.tick(); assert.deepEqual(f.calls.sent, ["a"]);
+});
+// Every limit notice Claude Code and Codex print (the wordings `shared/guard/limit-notice.ts` recognizes on a
+// completed turn) must also count when Paseo reports the turn as failed, or the session is never held.
+const LIMIT_NOTICES = [
+  "You've hit your 5-hour limit · resets 3pm (UTC)", "You’ve hit your weekly limit · resets Mon 9am",
+  "You've hit your weekly Opus limit · resets Mon 9am", "You've reached your Opus 4.5 limit · resets 4pm",
+  "You've hit your usage credit limit", "You've hit your team's shared budget", "You've hit your monthly spend limit",
+  "You've hit your org's monthly usage limit", "You're out of usage credits", "You're out of extra usage · add more",
+  "Your org is out of usage · contact your admin", "Claude AI usage limit reached|1764000000",
+  "You've hit your usage limit. Upgrade to Pro", "The usage limit has been reached", "Your workspace is out of credits",
+  "You hit your spend cap",
+];
+test("every known limit notice is a quota failure, and ordinary errors are not", () => {
+  for (const notice of LIMIT_NOTICES) assert.match(notice, QUOTA_FAILURE, notice);
+  for (const error of ["Prompt is too long", "API Error: 500 Internal Server Error", "Tool output exceeded the context window",
+    "You've hit an unexpected error", "Request timed out", "Output token maximum reached for this response"]) {
+    assert.doesNotMatch(error, QUOTA_FAILURE, error);
+  }
 });
 for (const message of ["You've hit your 5-hour limit · resets 3pm (UTC)", "You’ve hit your weekly limit · resets Mon 9am"]) {
   test(`a failed turn reporting "${message}" is a quota failure`, async t => {
