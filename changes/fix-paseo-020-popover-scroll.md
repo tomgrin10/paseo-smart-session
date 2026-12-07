@@ -1,0 +1,1 @@
+- On Paseo 0.20 the context popover scrolls when its content is taller than the popover, instead of being cut off.
