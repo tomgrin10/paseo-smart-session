@@ -1,7 +1,14 @@
+/**
+ * A provider's usage or rate limit, as a failed turn or an agent's lastError words it. Claude Code's own
+ * notice names the window ("You've hit your 5-hour limit · resets 3pm", "weekly Opus limit"), a model ("You've
+ * reached your Opus 4.5 limit") or a budget ("out of usage credits", "team's shared budget"); every notice
+ * `limit-notice.ts` knows for Claude and Codex matches (`guard-engine.test.ts`).
+ */
+export const QUOTA_FAILURE = /usage limit|rate.?limit|hit your (?:[\w'’-]+ ){0,3}(?:limit|budget)|reached your (?:[\w.-]+ ){1,3}limit|out of (?:usage|extra usage|credits)\b|spend cap|quota|limit reached|exceeded.*limit|limit.*exceeded|too many requests/i;
 /** Ordered exclusions and transient classes, shared by event and pre-send checks. */
 export const TRANSIENT_PATTERNS: readonly { kind: TransientClass | null; pattern: RegExp }[] = [
   { kind: null, pattern: /\b401\b|\b(?:login|session|token|credentials?)\b.{0,24}\bexpired\b|\bexpired\b.{0,24}\b(?:login|session|token|credentials?)\b/i },
-  { kind: null, pattern: /\b429\b|usage limit|rate.?limit|hit your limit|quota|limit reached|exceeded.*limit|limit.*exceeded|too many requests/i },
+  { kind: null, pattern: new RegExp(String.raw`\b429\b|${QUOTA_FAILURE.source}`, "i") },
   // Some CLIs prefix an edge block with "Failed to authenticate". The page wins
   // over that generic prefix; an actual 401 or expired credential above never does.
   { kind: "cloudflare", pattern: /attention required|\bcf-ray\b/i },

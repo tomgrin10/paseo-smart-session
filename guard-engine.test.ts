@@ -7,6 +7,7 @@ import { Engine } from "./server/guard/engine.ts";
 import { Store } from "./server/guard/store.ts";
 import { PolicySchema, type Agent, type Policy, type Usage } from "./shared/guard/policy.ts";
 import type { GuardClient } from "./server/guard/client.ts";
+import { QUOTA_FAILURE } from "./shared/guard/transient.ts";
 import type { ProcessControl, Suspension } from "./server/guard/processes.ts";
 import type { PublishTimeline } from "./server/guard/timeline.ts";
 
@@ -476,6 +477,34 @@ test("ordinary errors never restart; a quota rejection at 100% is resumed", asyn
   f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick(); assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
   assert.deepEqual(f.calls.stopped, []); f.reset(); await f.engine.tick(); assert.deepEqual(f.calls.sent, ["a"]);
 });
+// Every limit notice Claude Code and Codex print (the wordings `shared/guard/limit-notice.ts` recognizes on a
+// completed turn) must also count when Paseo reports the turn as failed, or the session is never held.
+const LIMIT_NOTICES = [
+  "You've hit your 5-hour limit · resets 3pm (UTC)", "You’ve hit your weekly limit · resets Mon 9am",
+  "You've hit your weekly Opus limit · resets Mon 9am", "You've reached your Opus 4.5 limit · resets 4pm",
+  "You've hit your usage credit limit", "You've hit your team's shared budget", "You've hit your monthly spend limit",
+  "You've hit your org's monthly usage limit", "You're out of usage credits", "You're out of extra usage · add more",
+  "Your org is out of usage · contact your admin", "Claude AI usage limit reached|1764000000",
+  "You've hit your usage limit. Upgrade to Pro", "The usage limit has been reached", "Your workspace is out of credits",
+  "You hit your spend cap",
+];
+test("every known limit notice is a quota failure, and ordinary errors are not", () => {
+  for (const notice of LIMIT_NOTICES) assert.match(notice, QUOTA_FAILURE, notice);
+  for (const error of ["Prompt is too long", "API Error: 500 Internal Server Error", "Tool output exceeded the context window",
+    "You've hit an unexpected error", "Request timed out", "Output token maximum reached for this response"]) {
+    assert.doesNotMatch(error, QUOTA_FAILURE, error);
+  }
+});
+for (const message of ["You've hit your 5-hour limit · resets 3pm (UTC)", "You’ve hit your weekly limit · resets Mon 9am"]) {
+  test(`a failed turn reporting "${message}" is a quota failure`, async t => {
+    const f = await fixture(t); f.agents[0].status = "error"; f.engine.quotaFailure("a", message); await f.engine.tick();
+    assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
+  });
+  test(`an errored session whose lastError is "${message}" is a quota failure`, async t => {
+    const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].lastError = message;
+    await f.engine.tick(); assert.equal((await f.store.read()).pauses[0].wasQuotaFailure, true);
+  });
+}
 test("cancelled quota-error continuation cannot be recreated from a persistent lastError", async t => {
   const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].lastError = "usage limit reached";
   await f.engine.tick(); await f.engine.cancelResume("a"); await f.engine.tick();
@@ -596,6 +625,72 @@ test("closing or archiving a session in the same daemon does not authorize reope
     await f.engine.tick(); f.reset(); await f.engine.tick();
     assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []);
   }
+});
+test("a quota hold outlives Paseo unloading the idle session, and continues the same conversation after reset", async t => {
+  // Live 2026-12-06: the idle collector closed a session an hour into its quota wait, the guard
+  // read the close as a person's and cancelled, and nothing continued at the reset.
+  const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].updatedAt = iso(base);
+  f.engine.quotaFailure("a", "You've hit your 5-hour limit · resets 2am (America/Toronto)"); await f.engine.tick();
+  const held = (await f.store.read()).pauses[0]; assert.equal(held.phase, "waiting"); assert.equal(held.wasQuotaFailure, true);
+  f.time(base + 61 * 60_000); f.agents[0].status = "closed"; await f.engine.tick();
+  const kept = (await f.store.read()).pauses[0];
+  assert.equal(kept.phase, "waiting"); assert.equal(kept.closedOnRestart, true); assert.notEqual(kept.restartRecovery, true);
+  assert.match(kept.note ?? "", /unloaded this idle session/); assert.deepEqual(f.calls.sent, []);
+  f.reset(); await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [held.id]);
+});
+test("a session closed in this daemon before the idle collector could have closed it still cancels its hold", async t => {
+  for (const idleMinutes of [5, 59]) {
+    const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].updatedAt = iso(base);
+    f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick();
+    f.time(base + idleMinutes * 60_000); f.agents[0].status = "closed"; await f.engine.tick();
+    f.reset(); await f.engine.tick();
+    assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []);
+  }
+});
+test("an idle-collected hold still gives way to archiving, a new message, or turning protection off", async t => {
+  for (const change of ["archived", "message", "off"]) {
+    const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null; f.agents[0].updatedAt = iso(base);
+    f.engine.quotaFailure("a", "You've hit your limit"); await f.engine.tick();
+    f.time(base + 61 * 60_000); f.agents[0].status = "closed"; await f.engine.tick();
+    if (change === "archived") f.agents[0].archivedAt = iso(base + 62 * 60_000);
+    if (change === "message") { f.agents[0].status = "idle"; f.agents[0].lastUserMessageAt = iso(base + 62 * 60_000); }
+    if (change === "off") await f.engine.cancelResume("a");
+    await f.engine.tick(); f.reset(); await f.engine.tick(); await f.engine.tick();
+    if (change === "message") assert.deepEqual(f.calls.sent, ["a"], "a message joins the hold and runs after the reset");
+    else { assert.equal((await f.store.read()).pauses[0].phase, "cancelled"); assert.deepEqual(f.calls.sent, []); }
+  }
+});
+test("a turn refused at the weekly limit is held on the weekly window and continued only after the weekly reset", async t => {
+  // Live 2026-12-06: the weekly window was at 100% and the 5-hour one at 29%. The guard
+  // recognized the refusal but only measured the 5-hour window, so it never held the session.
+  const weekEnd = end + 20 * 3600_000;
+  const reading = (fiveHour: number, weekly: number, weeklyResets = weekEnd): Usage => ({ fetchedAt: iso(now()), providers: [{ providerId: "claude", status: "available",
+    windows: [{ id: "five_hour", usedPct: fiveHour, resetsAt: iso(end) }, { id: "seven_day", usedPct: weekly, resetsAt: iso(weeklyResets) }, { id: "weekly_model:fable", usedPct: 5, resetsAt: iso(weeklyResets) }] }] });
+  let clock = base; const now = () => clock;
+  const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null;
+  f.usage(reading(29, 100));
+  f.engine.quotaFailure("a", "You've hit your weekly limit · resets 12am (America/Toronto)"); await f.engine.tick();
+  const held = (await f.store.read()).pauses[0];
+  assert.equal(held?.phase, "waiting"); assert.equal(held.windowId, "seven_day"); assert.equal(held.anchorResetsAt, iso(weekEnd));
+  // The 5-hour window resetting is not the weekly one: nothing is sent.
+  clock = end + 31_000; f.time(clock); f.usage(reading(0, 100)); await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.sent, []); assert.equal((await f.store.read()).pauses[0].phase, "waiting");
+  clock = weekEnd + 31_000; f.time(clock); f.usage(reading(0, 0, weekEnd + 7 * 24 * 3600_000)); await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [held.id]);
+});
+test("a turn refused while the 5-hour window is full is still held on the 5-hour window", async t => {
+  const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null;
+  f.usage({ fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available",
+    windows: [{ id: "five_hour", usedPct: 100, resetsAt: iso(end) }, { id: "seven_day", usedPct: 100, resetsAt: iso(end + 48 * 3600_000) }] }] });
+  f.engine.quotaFailure("a", "You've hit your 5-hour limit"); await f.engine.tick();
+  assert.equal((await f.store.read()).pauses[0].windowId, "five_hour");
+});
+test("a full weekly window alone does not stop a running turn before the provider refuses one", async t => {
+  const f = await fixture(t);
+  f.usage({ fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available",
+    windows: [{ id: "five_hour", usedPct: 40, resetsAt: iso(end) }, { id: "seven_day", usedPct: 100, resetsAt: iso(end + 48 * 3600_000) }] }] });
+  await f.engine.tick(); assert.deepEqual(f.calls.stopped, []); assert.equal((await f.store.read()).pauses.length, 0);
 });
 test("a running session at the limit whose native ownership can't be confirmed is still paused, in the foreground", async t => {
   // Live 2026-11-11: two provider processes carried the agent's id, discover() returned null,

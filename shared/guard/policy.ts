@@ -142,6 +142,8 @@ export interface Agent {
   pendingPermissions?: readonly unknown[];
   labels?: Record<string, string>;
   lastError?: string;
+  /** The daemon's last activity time: unchanged when its idle collector closes the session. */
+  updatedAt?: string | null;
 }
 export interface UsageWindow {
   id: string; usedPct?: number | null; remainingPct?: number | null; resetsAt?: string | null;
@@ -163,9 +165,22 @@ export function usedPct(window: UsageWindow): number | null {
   if (typeof window.remainingPct === "number" && Number.isFinite(window.remainingPct)) return 100 - window.remainingPct;
   return null;
 }
-export function sessionWindow(provider: ProviderUsage | undefined, policy: Policy): UsageWindow | undefined {
+/**
+ * The window a session is held on. Ordinarily the first of the policy's `windowIds` the
+ * provider reports (the 5-hour session). Given `refusedAt` (the provider already refused a
+ * turn at the limit) and no listed window full, it is the full window that resets first,
+ * such as the weekly or a per-model cap: that is what stopped the session, and only its
+ * reset lets it continue. Resetting first, a wrong pick costs one more refused turn, which
+ * is held again on the window still full, never a week's wait on a cap that didn't apply.
+ */
+export function sessionWindow(provider: ProviderUsage | undefined, policy: Policy, refusedAt?: number): UsageWindow | undefined {
   if (provider?.status !== "available") return undefined;
-  return policy.windowIds.map(id => provider.windows.find(window => window.id === id)).find(Boolean);
+  const listed = policy.windowIds.map(id => provider.windows.find(window => window.id === id)).find(Boolean);
+  const full = (window: UsageWindow) => (usedPct(window) ?? -1) >= policy.thresholdPct;
+  if (refusedAt === undefined || (listed && full(listed))) return listed;
+  const resets = (window: UsageWindow) => timestamp(window.resetsAt) ?? Infinity;
+  const capped = provider.windows.filter(window => full(window) && resets(window) > refusedAt).sort((a, b) => resets(a) - resets(b));
+  return capped[0] ?? listed;
 }
 
 // Reused from paseo-defer's scheduler: upstream re-reads of one window differ
