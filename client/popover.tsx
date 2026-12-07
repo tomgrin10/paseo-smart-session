@@ -1,6 +1,6 @@
-import { useState, useSyncExternalStore } from "react";
+import { createElement, Fragment, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useRpc, type PluginButtonContentProps, type PluginClientContext } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 
@@ -21,9 +21,16 @@ import { tabular, toneColor } from "./theme";
 import { SETTINGS_SCREEN } from "./screens";
 import { hasSubscriptions, subscribeSubscriptions, subscriptionsSnapshot } from "./subscriptions";
 import { atTheLimit, sessionWindow, showsMainChip, subscriptionState, weeklyWindow } from "../shared/subscriptions";
+import { hostPopoversAreRawCanvas, popoverCanvas } from "./popover-canvas/index";
+
+/** The popover pads itself, so the canvas only adds what it lacks: a scroller. */
+const OWN_PADDING = { padding: 0, gap: 0 } as const;
 
 /** The pill's popover: a pause when there is one, this session's context and both of its switches. */
 export function makeContextPopover(client: PluginClientContext, agents: AgentDirectory) {
+  // Paseo 0.20 stopped scrolling popover bodies (getpaseo/paseo#12088): there the canvas scrolls a tall body (a pause
+  // with its notes, say) instead of clipping it. Older Paseo passes it through to the host's own scroller.
+  const Canvas = popoverCanvas({ createElement, Fragment, View, ScrollView }, hostPopoversAreRawCanvas(client));
   return function ContextPopover({ theme, layout, close, ...rest }: PluginButtonContentProps) {
     const agentId = rest.context === "agent" ? rest.agentId : "";
     const c = theme.colors;
@@ -213,7 +220,7 @@ export function makeContextPopover(client: PluginClientContext, agents: AgentDir
       </View>;
     })();
 
-    return <View style={{ width: compact ? "100%" : 340, padding: compact ? 16 : 14, paddingTop: compact ? 4 : 14, gap: 12 }}>
+    return <Canvas contentStyle={OWN_PADDING}><View style={{ width: compact ? "100%" : 340, padding: compact ? 16 : 14, paddingTop: compact ? 4 : 14, gap: 12 }}>
       {pausePart}
       <View style={[{ gap: 12 }, pausePart === null ? null : part]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
@@ -258,6 +265,6 @@ export function makeContextPopover(client: PluginClientContext, agents: AgentDir
         <View style={{ flex: 1 }} />
         <TextLink theme={theme} compact={compact} icon="Settings" label="Settings" onPress={openSettings} />
       </View>
-    </View>;
+    </View></Canvas>;
   };
 }

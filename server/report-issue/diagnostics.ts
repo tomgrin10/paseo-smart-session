@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.4.0 (report-issue/diagnostics.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
+// Vendored from paseo-plugin-kit v0.5.0-beta.0 (report-issue/diagnostics.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
