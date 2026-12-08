@@ -2,6 +2,17 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.1 (2026-12-08)
+
+Pause at the limit now continues a session after every kind of limit, the weekly one included, and the context popover scrolls on Paseo 0.20.
+
+### Fixed
+
+- Pause at the limit now holds a session stopped by the weekly limit (or a per-model weekly cap), not only the 5-hour one, and continues it after that limit resets.
+- Pause at the limit now recognizes every limit message Claude and Codex print on a failed turn ("You've hit your 5-hour limit", "weekly Opus limit", "out of usage credits"), so the session continues after the reset.
+- Pause at the limit no longer gives up on a session Paseo unloads for being idle an hour into the wait: the hold stays, and the conversation is reopened and continued after the reset. Closing a session yourself still cancels its hold.
+- On Paseo 0.20 the context popover scrolls when its content is taller than the popover, instead of being cut off.
+
 ## 3.9.0 (2026-12-06)
 
 Smart Compact can compact an idle session before its prompt cache expires, an agent's task state stays small enough to read whole, and with Follow-up a paused session that needs a look shows in its Needs you.
