@@ -798,6 +798,16 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   nobody recorded, from a caller off the target, is a guess at the target; if the target can't see it (`not-owner`) the
   wait answers `allow` and the original call runs on the caller's account. Everything else passes through.
   ZeroSub unreadable: pass, with a note.
+- **Invariant: what the person sees is the target's (`publish-as-show`).** The person opens every page as the publish-as
+  target, so `open`, `pin` and `unpin` (`show` in `classify`) run on the target, and only for a page the target owns: a
+  page recorded as another account's is refused before any helper (`not-target-page`, whoever asks), and a url nobody
+  recorded that the target can't see is denied (`showUrl` on the result), never run on the caller's account the way a
+  read falls back. `list` without a url and `quickstart` (`account`) are the target's too, so a seat never hands the
+  person a seat page out of its own listing. `delete` stays the caller's (it needs the person's confirmation). A
+  publish's auto-open happens in the session that publishes, which is the helper on the target. `mayRoute` in
+  `server/hooklib/publish-as.mjs` mirrors `classify`. Root cause it fixes (2026-12-08): these actions passed through,
+  so a seat session checked, showed and listed pages with the seat's sign-in; the CLI's `open` asks with the session's
+  own credentials. `publish-as-routing.test.ts` (class 7).
 - **Invariant: a page a session published stays editable from whatever account the session moves to.** Every publish
   and read has an owner row (helper, `PostToolUse` record), and routing goes by the newest row for the url, never by
   the caller's current account. Root cause it fixes (2026-11-10 to 11-17, the most common failure): a session published
@@ -874,10 +884,16 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   still the person's. 3.8.0-beta.4 made a custom home a non-owner that took its own entries out: an upgrade from 3.7.0
   went from 7 hooks to 0. `install.test.ts` runs that upgrade with and without Smart Session in `~/.paseo`.
 - Owner names come from `ownerName`: the person's own label or a neutral name, never an email or a generated label.
-- A seat session reads its ZeroSub home's `settings.json`, which ZeroSub links to the main one. Never write into
-  those homes: per-home copies are how a hook silently stops reaching seat sessions (2026-11-10).
-  `server/settings-links.ts` only checks the links (read-only) and `install()` reports a broken one in `homes`,
-  shown on the settings page and by `publish_as_settings`.
+- **Invariant: hooks installed in the main settings reach seat sessions, and the check says so only when they don't.**
+  A seat session reads its ZeroSub home's `settings.json`. Since ZeroSub 1.6 that is a file ZeroSub generates (home
+  marked by `settings.account.json`): main's settings with the account's overrides on top, each `hooks` event's list
+  joined with main's entries first, rewritten whenever a session starts on that account (30 s TTL), and a link there is
+  replaced with it. Older ZeroSub linked it to the main file. So Smart Session writes only the main file and never
+  into those homes. `server/settings-links.ts` (read-only) flags a generated file only when it lacks one of main's hook
+  entries (`stale`; fix: start a session there), a non-generated copy (`copy`), a link elsewhere and a missing file;
+  `install()` reports them in `homes`, shown on the settings page and by `publish_as_settings`. Root cause it fixes
+  (2026-12-08): every generated home was flagged as a copy with an `ln -sf` fix that ZeroSub would undo
+  (`settings-links.test.ts`).
 
 ## Moving old history aside (`shedHistory`, off by default)
 

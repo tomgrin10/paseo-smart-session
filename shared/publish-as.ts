@@ -52,7 +52,14 @@ export type ArtifactAction =
   /** A publish, or an asset upload, to an existing url. */
   | { kind: "update"; url: string }
   /** A call that reads or writes an existing page without republishing it: run it as its owner. */
-  | { kind: "access"; url: string };
+  | { kind: "access"; url: string }
+  /**
+   * Showing a page to the person (`open`) or keeping it in their sidebar (`pin`, `unpin`). The person
+   * views pages as the publish-as target, so this runs there and only for a page the target owns.
+   */
+  | { kind: "show"; url: string }
+  /** A call about the account rather than a page (`list` without a url, `quickstart`): the target's. */
+  | { kind: "account" };
 
 /** The artifact tools the hook routes. */
 export const ROUTED_TOOLS = ["Artifact", "ArtifactData", "ArtifactComments"] as const;
@@ -67,7 +74,9 @@ export function normalizeUrl(url: string): string {
 /**
  * What an artifact tool call does. Only an Artifact `publish` (the default action) creates or
  * republishes a page. An Artifact `read` or a file/asset listing, and any ArtifactData or
- * ArtifactComments call, works on an existing page and only its owner can make it.
+ * ArtifactComments call, works on an existing page and only its owner can make it. `open`, `pin`
+ * and `unpin` are about what the person sees, so they belong to the target; so do the account-wide
+ * `list` and `quickstart`.
  */
 export function classify(input: ArtifactInput, tool = "Artifact"): ArtifactAction {
   const url = text(input.url);
@@ -76,6 +85,10 @@ export function classify(input: ArtifactInput, tool = "Artifact"): ArtifactActio
   const action = text(input.action) ?? "publish";
   if (action === "read" && url) return { kind: "access", url: normalizeUrl(url) };
   if (action === "list" && url && (input.scope === "files" || input.scope === "assets")) return { kind: "access", url: normalizeUrl(url) };
+  if ((action === "open" || action === "pin" || action === "unpin") && url) return { kind: "show", url: normalizeUrl(url) };
+  // The person's artifacts and the types they can start from are the target's, not a seat's.
+  if ((action === "list" && !url) || action === "quickstart") return { kind: "account" };
+  // `delete` stays the caller's: it needs the person's confirmation, which a helper can't ask for.
   if (action !== "publish") return { kind: "other" };
   if (url) return { kind: "update", url: normalizeUrl(url) };
   // An asset upload or copy always names the artifact it goes to; without one there's nothing to do.
@@ -100,7 +113,7 @@ export interface PublishAsSettings {
 }
 
 /** Why a publish to a limited target is refused before any helper starts. */
-export type RefuseReason = "extra-usage-setting-off" | "extra-usage-off" | "extra-usage-spent" | "target-unusable";
+export type RefuseReason = "extra-usage-setting-off" | "extra-usage-off" | "extra-usage-spent" | "target-unusable" | "not-target-page";
 
 /**
  * Whether the target is out of usage, and if so whether the helper may run on its Extra usage.
@@ -226,7 +239,20 @@ export function decide(hook: HookInput): HookDecision {
   let owner = target;
   let guess = false;
   let mine: OwnedPage | undefined;
-  if (action.kind === "update" || action.kind === "access") {
+  if (action.kind === "show") {
+    // The person views pages as the target: a page another account owns can't be shown to them, and
+    // opening it there would only show it on that account. Say so, whoever is asking.
+    const rows = hook.pages.filter((candidate) => normalizeUrl(candidate.url) === action.url);
+    const latest = rows.filter((row) => row.via !== "read").at(-1);
+    if (latest && latest.accountId !== target.id) {
+      const recorded = snapshot.accounts.find((account) => account.id === latest.accountId) ?? null;
+      return { decision: "refuse", target, why: "not-target-page", note: notTargetPageReason(action.url, ownerName(target), recorded ? ownerName(recorded) : null) };
+    }
+    if (callerId === target.id) return pass("on-target");
+    guess = latest === undefined;
+  } else if (action.kind === "account") {
+    if (callerId === target.id) return pass("on-target");
+  } else if (action.kind === "update" || action.kind === "access") {
     const rows = hook.pages.filter((candidate) => normalizeUrl(candidate.url) === action.url);
     // A publish proves ownership; a read only proves that account could see the page.
     const latest = rows.filter((row) => row.via !== "read").at(-1) ?? rows.at(-1);
@@ -247,8 +273,9 @@ export function decide(hook: HookInput): HookDecision {
   const problem = unusable(owner);
   if (problem) {
     // A guess is only a guess: let the call run as it was rather than refuse it for an account
-    // that may not own the page at all.
-    if (guess) return pass("owner-unusable", null);
+    // that may not own the page at all. Showing a page is not: on the caller's account it would
+    // show the page somewhere the person doesn't look.
+    if (guess && action.kind !== "show") return pass("owner-unusable", null);
     return { decision: "refuse", target: owner, why: "target-unusable", note: refuseReason("target-unusable", owner, snapshot) };
   }
   // Out of usage: run on its Extra usage only when allowed and credits remain; else stop here, before
@@ -256,12 +283,12 @@ export function decide(hook: HookInput): HookDecision {
   // spends Extra usage; that is what the setting is about.
   const limit = limitedTarget(snapshot, owner, hook.settings.useExtraUsage === true && owner.id === target.id, hook.now ?? Date.now());
   if (limit.kind === "refuse") {
-    if (guess) return pass("owner-unusable", null);
+    if (guess && action.kind !== "show") return pass("owner-unusable", null);
     return { decision: "refuse", target: owner, why: limit.why, note: refuseReason(limit.why, owner, snapshot) };
   }
   const extraUsage = limit.kind === "extra-usage";
   const common = { decision: "redirect" as const, target: owner, extraUsage, tool, guess };
-  if (action.kind === "access") {
+  if (action.kind === "access" || action.kind === "show" || action.kind === "account") {
     return { ...common, input: hook.input, filePath: null, mode: "access", expectedVersion: undefined };
   }
   if (action.kind === "update") {
@@ -350,6 +377,8 @@ export function refuseReason(why: RefuseReason, target: ZeroSubAccount, snapshot
   const told = "No helper was started; tell the user.";
   const later = when ? ` Otherwise, publishing works again after ${when}.` : "";
   switch (why) {
+    case "not-target-page":
+      return notTargetPageReason("this page", owner, null);
     case "extra-usage-setting-off":
       return `${head}, and Smart Session is set not to spend its Extra usage. ${told} To publish while it's out, the user can turn on "Use the main account's Extra usage when it's out" in Smart Session's settings (billed to that account).${later}`;
     case "extra-usage-off":
@@ -359,6 +388,18 @@ export function refuseReason(why: RefuseReason, target: ZeroSubAccount, snapshot
       return `${head}, and its Extra usage is used up${spent}. ${told} To publish while it's out, the user can raise that account's Extra usage limit in its claude.ai settings.${later}`;
     }
   }
+}
+
+/**
+ * What the model reads for `open`, `pin` or `unpin` on a page another account owns: the person can't
+ * see it as the target, and the fix (a new publish from the same file goes to the target).
+ */
+export function notTargetPageReason(url: string, target: string, owner: string | null): string {
+  const whose = owner ?? "another Claude account";
+  return [
+    `Not opened: ${url} belongs to ${whose}, not ${target}, which is the account the user views artifacts on, so they can't open it there. Nothing was opened or pinned.`,
+    "To give the user a page they can open, publish its file again without url: Smart Session publishes that as the main account, and share the new link instead.",
+  ].join("\n");
 }
 
 /** The first claude.ai artifact link in a text. */
