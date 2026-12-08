@@ -140,9 +140,11 @@ test("invariant: a limited owner takes a publish only with the setting on and cr
   // A limit that has passed is room again.
   const passed = decide(base({ file_path: "/p.html" }, { zerosub: parseZeroSub(limitedState(), reading(ON), {})!, now: Date.parse(LIMITED_UNTIL) + 1, settings: { enabled: true, accountId: null } }) as HookInput) as any;
   assert.equal(passed.decision, "redirect");
-  // An unrecorded url is only a guess at main: a limited main doesn't refuse it, the call runs as it was.
-  const unknown = decide(base({ file_path: "/p.html", url: "https://claude.ai/artifact/Old" }, { zerosub: parseZeroSub(limitedState(), reading(ON), {})!, now: NOW_13 }) as HookInput);
-  assert.equal(unknown.decision, "pass");
+  // An unrecorded url is only a guess at main: a read of it runs as it was when main is limited, but an
+  // update never runs on the seat (it would make or keep a page the person can't open).
+  const limited = { zerosub: parseZeroSub(limitedState(), reading(ON), {})!, now: NOW_13 };
+  assert.equal(decide(base({ action: "read", url: "https://claude.ai/artifact/Old" }, limited) as HookInput).decision, "pass");
+  assert.equal(decide(base({ file_path: "/p.html", url: "https://claude.ai/artifact/Old" }, limited) as HookInput).decision, "refuse");
 });
 
 test("a refused publish names the reason and the fix (pinned)", () => {

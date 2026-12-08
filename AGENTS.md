@@ -795,14 +795,13 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
 - The decisions are pure, in `shared/publish-as.ts`. A new page goes to the target when the caller is on another
   account. A call on an existing page (a republish or asset upload, an Artifact `read` or `list` of files/assets, any
   ArtifactData or ArtifactComments call) goes to the page's recorded owner, which may be the target or a seat. A url
-  nobody recorded, from a caller off the target, is a guess at the target; if the target can't see it (`not-owner`) the
-  wait answers `allow` and the original call runs on the caller's account. Everything else passes through.
+  nobody recorded, from a caller off the target, is a guess at the target. Everything else passes through.
   ZeroSub unreadable: pass, with a note.
 - **Invariant: what the person sees is the target's (`publish-as-show`).** The person opens every page as the publish-as
   target, so `open`, `pin` and `unpin` (`show` in `classify`) run on the target, and only for a page the target owns: a
   page recorded as another account's is refused before any helper (`not-target-page`, whoever asks), and a url nobody
-  recorded that the target can't see is denied (`showUrl` on the result), never run on the caller's account the way a
-  read falls back. `list` without a url and `quickstart` (`account`) are the target's too, so a seat never hands the
+  recorded that the target can't see is denied (`noFallback` on the result), never run on the caller's account the
+  way a read falls back. `list` without a url and `quickstart` (`account`) are the target's too, so a seat never hands the
   person a seat page out of its own listing. `delete` stays the caller's (it needs the person's confirmation). A
   publish's auto-open happens in the session that publishes, which is the helper on the target. `mayRoute` in
   `server/hooklib/publish-as.mjs` mirrors `classify`. Root cause it fixes (2026-12-08): these actions passed through,
@@ -813,9 +812,17 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   the caller's current account. Root cause it fixes (2026-11-10 to 11-17, the most common failure): a session published
   directly on main, pace or a limit moved it to a seat, and its next update failed with "deleted or no write access"
   because only helper-made pages were recorded. `publish-as-routing.test.ts` (class 1) runs that move.
+- **Invariant: only a read falls back to the caller's account; an update never does (`no-update-fallback`).** When
+  the target can't see a page (`not-owner`) or can't take a guess (signed out, set aside, out of usage), a read (an
+  Artifact `read` or file/asset listing, an ArtifactData or ArtifactComments `read`/`list`/`get`/`query`:
+  `isReadCall`) runs as it was on the caller's account, since nothing it does reaches the person and a legacy seat page
+  stays readable. Anything else (a republish, an asset upload, a data or comment write, and `open`/`pin`/`unpin`) is
+  denied with "publish the file again without url" (`notTargetPageReason`, `noFallback` on the result), so a main copy
+  gets made. Root cause it fixes (2026-12-08): an update the target couldn't see ran on the seat and made or kept a
+  seat page whose link reached the person. `publish-as-routing.test.ts` (class 1).
 - **Invariant: a seat never publishes a page meant for the main account.** A signed-out or set-aside target is a
-  refusal (`target-unusable`) with the reason and the fix, not a pass-through onto the seat; a guess is the only call
-  that may fall back, and only once the target said it can't see the page. A sign-in failure in the helper (`auth`) is
+  refusal (`target-unusable`) with the reason and the fix, not a pass-through onto the seat; only a read of a guess
+  may fall back (above). A sign-in failure in the helper (`auth`) is
   retried once in a fresh helper after 10 s (Claude's refresh tokens rotate; the loser of a refresh race fails and a
   later process reads the winner's token), then reported as such (class 5).
 - **Invariant: a helper never overwrites a version its caller didn't see.** A republish is two turns of one helper:

@@ -211,14 +211,39 @@ test("class 1: routing follows the recorded owner, whichever account the caller 
   assert.equal(guess.guess, true, "an unrecorded url is a guess");
 });
 
-test("class 1: a guess main can't see falls back to the seat's own call", async () => {
+test("class 1: an update main can't see is never made on the seat; a read of it falls back", async () => {
+  // An update on the seat makes or keeps a seat page whose link reaches the person (2026-12-08). A read
+  // reaches no one, so a page only a seat can see stays readable.
   const svc = service();
   svc.live.set(OTHER_URL, { version: "v4", html: "<p>seat</p>", owner: "claude-seat" });
   const host = await setupHost(STATE, undefined, svc);
-  const out = await publishAsHook(pre(host.work, { file_path: "page.html", url: OTHER_URL }), { env: { PASEO_AGENT_ID: SEAT }, call: host.call, native: true }) as any;
-  assert.equal(out?.hookSpecificOutput?.permissionDecision, undefined, "the call goes through on the seat");
-  assert.match(out.hookSpecificOutput.additionalContext, /isn't a page the main Claude account can open/);
-  assert.equal(host.runs().at(-1).outcome, "not-owner");
+  const env = { PASEO_AGENT_ID: SEAT };
+  for (const [tool, input] of [
+    ["Artifact", { file_path: "page.html", url: OTHER_URL }],
+    ["Artifact", { asset: true, url: OTHER_URL, file_path: "page.html" }],
+    ["ArtifactData", { action: "set", url: OTHER_URL, collection: "rows", doc_id: "r1", data: { a: 1 } }],
+  ] as const) {
+    const out = await publishAsHook(pre(host.work, input, tool), { env, call: host.call, native: true }) as any;
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, "deny", `${tool}: never runs on the seat`);
+    assert.match(reason(out), /^Not published: .* can't open it there\./, tool);
+    assert.match(reason(out), /publish its file again without url/, tool);
+    assert.equal(host.runs().at(-1).outcome, "not-owner", tool);
+  }
+  // A signed-out main is no excuse either: a guess at an update is refused, not run on the seat.
+  const signedOut = state({ [SEAT]: "claude-seat" }, ACCOUNTS.map((account) => account.id === "claude-main" ? { ...account, signedIn: false } : account));
+  assert.equal(verdict(shared.decide(base({ file_path: "/p.html", url: OTHER_URL }, { zerosub: snapshot(signedOut) }))), "refuse:target-unusable");
+  assert.equal(verdict(shared.decide(base({ action: "read", url: OTHER_URL }, { zerosub: snapshot(signedOut) }))), "pass:owner-unusable");
+  for (const [tool, input] of [
+    ["Artifact", { action: "read", url: OTHER_URL }],
+    ["Artifact", { action: "list", url: OTHER_URL, scope: "files" }],
+    ["ArtifactData", { action: "get", url: OTHER_URL, collection: "rows", doc_id: "r1" }],
+    ["ArtifactComments", { action: "read", url: OTHER_URL }],
+  ] as const) {
+    const out = await publishAsHook(pre(host.work, input, tool), { env, call: host.call, native: true }) as any;
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, undefined, `${tool} ${input.action}: the read goes through on the seat`);
+    assert.match(out.hookSpecificOutput.additionalContext, /isn't a page the main Claude account can open/, tool);
+  }
+  assert.ok(svc.calls.every((call) => call.account === "claude-main"), "the helper only ever ran on main");
 });
 
 // ------------------------------------------------------------------ class 2: the other artifact tools

@@ -21,6 +21,20 @@ export const HELPER_ENV = "SMART_SESSION_PUBLISH_HELPER";
 /** The label every helper agent carries; also what a cleanup of ZeroSub's bindings can look for. */
 export const HELPER_LABEL = { key: "smart-session.helper", value: "publish-as" } as const;
 
+/**
+ * Whether a call only reads (an Artifact `read` or file/asset listing, an ArtifactData or
+ * ArtifactComments `read`/`list`/`get`/`query`). Only a read may fall back to the caller's account
+ * when the target can't see the page: nothing it does reaches the person. Anything else on a page
+ * (a republish, an asset upload, a data or comment write) would make or keep a page the person
+ * can't open, so it never falls back.
+ */
+export function isReadCall(input: Record<string, unknown>, tool = "Artifact"): boolean {
+  const action = typeof input.action === "string" ? input.action.trim() : tool === "Artifact" ? "publish" : "";
+  if (tool === "Artifact") return action === "read" || (action === "list" && (input.scope === "files" || input.scope === "assets"));
+  if (tool === "ArtifactData" || tool === "ArtifactComments") return ["read", "list", "get", "query"].includes(action);
+  return false;
+}
+
 /** The Artifact tool's input, as far as this module reads it. Everything else is passed on verbatim. */
 export type ArtifactInput = Record<string, unknown>;
 
@@ -272,10 +286,10 @@ export function decide(hook: HookInput): HookDecision {
 
   const problem = unusable(owner);
   if (problem) {
-    // A guess is only a guess: let the call run as it was rather than refuse it for an account
-    // that may not own the page at all. Showing a page is not: on the caller's account it would
-    // show the page somewhere the person doesn't look.
-    if (guess && action.kind !== "show") return pass("owner-unusable", null);
+    // A guess is only a guess: a read runs as it was rather than be refused for an account that
+    // may not own the page at all. Anything else would show, make or keep a page somewhere the
+    // person can't open it.
+    if (guess && isReadCall(hook.input, tool)) return pass("owner-unusable", null);
     return { decision: "refuse", target: owner, why: "target-unusable", note: refuseReason("target-unusable", owner, snapshot) };
   }
   // Out of usage: run on its Extra usage only when allowed and credits remain; else stop here, before
@@ -283,7 +297,7 @@ export function decide(hook: HookInput): HookDecision {
   // spends Extra usage; that is what the setting is about.
   const limit = limitedTarget(snapshot, owner, hook.settings.useExtraUsage === true && owner.id === target.id, hook.now ?? Date.now());
   if (limit.kind === "refuse") {
-    if (guess && action.kind !== "show") return pass("owner-unusable", null);
+    if (guess && isReadCall(hook.input, tool)) return pass("owner-unusable", null);
     return { decision: "refuse", target: owner, why: limit.why, note: refuseReason(limit.why, owner, snapshot) };
   }
   const extraUsage = limit.kind === "extra-usage";
@@ -391,13 +405,14 @@ export function refuseReason(why: RefuseReason, target: ZeroSubAccount, snapshot
 }
 
 /**
- * What the model reads for `open`, `pin` or `unpin` on a page another account owns: the person can't
- * see it as the target, and the fix (a new publish from the same file goes to the target).
+ * What the model reads for `open`, `pin` or `unpin`, or an update, of a page the target can't see:
+ * the person can't open it, and the fix (a new publish from the same file goes to the target).
  */
-export function notTargetPageReason(url: string, target: string, owner: string | null): string {
+export function notTargetPageReason(url: string, target: string, owner: string | null, kind: "show" | "update" = "show"): string {
   const whose = owner ?? "another Claude account";
+  const [head, nothing] = kind === "show" ? ["Not opened", "Nothing was opened or pinned."] : ["Not published", "Nothing was published or changed, so no page the user can't open is made or kept."];
   return [
-    `Not opened: ${url} belongs to ${whose}, not ${target}, which is the account the user views artifacts on, so they can't open it there. Nothing was opened or pinned.`,
+    `${head}: ${url} belongs to ${whose}, not ${target}, which is the account the user views artifacts on, so they can't open it there. ${nothing}`,
     "To give the user a page they can open, publish its file again without url: Smart Session publishes that as the main account, and share the new link instead.",
   ].join("\n");
 }
