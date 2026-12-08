@@ -714,7 +714,8 @@ when you have not looked, and never describe a screenshot you did not take.
     X.Y.Z`: it moves the pending fragments into a new `## X.Y.Z (date)` section of `CHANGELOG.md` and deletes them.
     Then rewrite that section by hand: a one- or two-sentence lead, bullets grouped under `### <what the user gets>`,
     biggest first, and a closing `### Upgrading from X.Y` for breaking changes, migrations, security notes or manual
-    steps. Every `X.Y.Z-rc.N` carries X.Y.Z's section. Ask Tom to read it with the permission request.
+    steps. Every `X.Y.Z-rc.N` carries X.Y.Z's section; for a minor or major, that rc is where Tom approves the notes
+    (below).
   - The workflow refuses, before anything reaches npm, when the notes are missing, empty or boilerplate only ("Bug
     fixes", "See commits"). `node release-notes.mjs body vX.Y.Z` prints the body it will publish; `release-notes.test.ts`
     holds the rules and pins the workflow to them.
@@ -729,13 +730,18 @@ when you have not looked, and never describe a screenshot you did not take.
 - **Betas only by default.** `release-tag.mjs` picks the npm dist-tag before anything else: a
   prerelease version (`X.Y.Z-beta.N`) publishes to `beta`, and a stable version fails the workflow
   unless someone runs it by hand (`workflow_dispatch`) with `allow_latest=true`. Moving `latest` is
-  always an explicit human step. The workflow then checks that the release sits on its tag and that
+  always a deliberate manual run, allowed only under the permission rule below. The workflow then checks that the release sits on its tag and that
   a beta never moved `latest`. `release-tag.test.ts` holds the rules and pins the workflow to them.
   A prerelease's GitHub release is marked pre-release.
-- **A release needs Tom's manual permission, every time.** No agent releases on its own. Features and fixes ship to a
-  beta by default (`X.Y.Z-beta.N`, npm `beta` dist-tag). Anything else needs Tom's explicit OK for that exact version
-  before it's tagged: an rc (`X.Y.Z-rc.N`), a stable version, npm `latest` (the workflow's `allow_latest` run), or a
-  hotfix (a hotfix skips the beta, not the permission). Ask him, and quote his OK in the release commit body.
+- **Release permission** (Tom, 2026-12-08: "Please don't release minor version before me approving the release
+  notes in an rc" / "patch versions are fine, I trust you"). No agent releases outside these rules. Features and fixes
+  ship to a beta by default (`X.Y.Z-beta.N`, npm `beta` dist-tag); betas need no ask.
+  - **A minor or major stable** (`X.Y.0`, and its `allow_latest` run) ships only after an rc (`X.Y.0-rc.N`) carried its
+    final curated notes, was installed, and Tom approved those notes. Cut the rc, install it, tell him, and wait. His
+    OK naming the version is not enough on its own. Quote his approval of the notes in the release commit body.
+  - **A patch** (fixes only) needs no per-version ask: beta first, then tell Tom it shipped. A hotfix is a patch too
+    and needs no ask either (Tom, 2026-12-05: "If it's not that hard I give you perms to release a patch by
+    yourself"); it may skip its own beta when the fixed code already ran live in a beta. Tell Tom after it ships.
 - Wait for the publish workflow and npm registry propagation, then verify installation with
   `paseo plugin install npm:paseo-smart-session@X.Y.Z` on Paseo 0.9 or newer. Check the GitHub release the
   workflow published, and test the public tag-pinned installer and badge URLs.
