@@ -739,8 +739,9 @@ when you have not looked, and never describe a screenshot you did not take.
   - **A minor or major stable** (`X.Y.0`, and its `allow_latest` run) ships only after an rc (`X.Y.0-rc.N`) carried its
     final curated notes, was installed, and Tom approved those notes. Cut the rc, install it, tell him, and wait. His
     OK naming the version is not enough on its own. Quote his approval of the notes in the release commit body.
-  - **A patch** (fixes only) needs no per-version ask: beta first, then tell Tom it shipped. A hotfix that skips the
-    beta still needs his explicit OK for that exact version.
+  - **A patch** (fixes only) needs no per-version ask: beta first, then tell Tom it shipped. A hotfix is a patch too
+    and needs no ask either (Tom, 2026-12-05: "If it's not that hard I give you perms to release a patch by
+    yourself"); it may skip its own beta when the fixed code already ran live in a beta. Tell Tom after it ships.
 - Wait for the publish workflow and npm registry propagation, then verify installation with
   `paseo plugin install npm:paseo-smart-session@X.Y.Z` on Paseo 0.9 or newer. Check the GitHub release the
   workflow published, and test the public tag-pinned installer and badge URLs.
