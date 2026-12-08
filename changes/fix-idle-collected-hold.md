@@ -1,1 +1,0 @@
-- Pause at the limit no longer gives up on a session Paseo unloads for being idle an hour into the wait: the hold stays, and the conversation is reopened and continued after the reset. Closing a session yourself still cancels its hold.

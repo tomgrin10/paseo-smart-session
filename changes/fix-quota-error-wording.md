@@ -1,1 +1,0 @@
-- Pause at the limit now recognizes every limit message Claude and Codex print on a failed turn ("You've hit your 5-hour limit", "weekly Opus limit", "out of usage credits"), so the session continues after the reset.
