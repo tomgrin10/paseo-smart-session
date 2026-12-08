@@ -2,6 +2,17 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.2 (2026-12-08)
+
+With Publish artifacts as the main account on, links that sessions on other Claude accounts share now open on your main account.
+
+### Fixed
+
+- A session on another Claude account now opens, pins and lists artifacts as the main account, so a link it shares is one you can open.
+- An agent on another Claude account no longer updates a page your main account can't open. It is told to publish the file again, which makes a copy you can open.
+- Opening a page that belongs to another Claude account now says so and how to get a copy you can open, instead of opening it on that account.
+- The settings page no longer warns that a ZeroSub account's settings are a copy when ZeroSub keeps them in step with the main ones.
+
 ## 3.9.1 (2026-12-08)
 
 Pause at the limit now continues a session after every kind of limit, the weekly one included, and the context popover scrolls on Paseo 0.20.
