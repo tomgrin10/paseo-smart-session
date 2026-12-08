@@ -39,6 +39,8 @@ export interface CostedAgent {
   readonly costUsd: number | null;
   /** The account it runs on (`placementKey`); null for a provider without one. */
   readonly account: string | null;
+  /** When the agent was created (ISO); null when the listing doesn't say. */
+  readonly createdAt: string | null;
 }
 
 export interface WindowReading {
@@ -56,7 +58,9 @@ const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
  * - The first state ever only takes each agent's cost as its starting point: nothing before it is
  *   known to be in the window, so it counts nothing (`since` is now).
  * - A known agent adds its increase; a cost that went down started over, so all of it is new.
- * - An agent never seen before (created since the last minute) adds its whole cost.
+ * - An agent not in `seen` adds its whole cost only when it was created at or after `since`. Otherwise its cost is
+ *   only its starting point: the listing is paged (200 rows) and leaves archived agents out, so an old agent that
+ *   comes back into it was missing from the listing, not new, and its lifetime cost is not this window's.
  * - Only agents on `account` add to the cost; every agent's figure is kept, so one that moves
  *   accounts adds only what it spent after the move.
  * - A new window (its reset moved by more than a few minutes, or the old reset passed) starts again at 0.
@@ -94,7 +98,8 @@ export function advanceWindowUsage(
     }
     seen[agent.id] = agent.costUsd;
     if (fresh) continue;
-    const added = last === undefined ? agent.costUsd : agent.costUsd >= last ? agent.costUsd - last : agent.costUsd;
+    const createdInside = agent.createdAt !== null && ms(agent.createdAt) >= ms(since);
+    const added = last === undefined ? (createdInside ? agent.costUsd : 0) : agent.costUsd >= last ? agent.costUsd - last : agent.costUsd;
     if (agent.account === account) costUsd += added;
   }
 

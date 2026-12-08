@@ -163,7 +163,8 @@
   rules, `server/window-usage.ts` writer, run from the recorder's minute listing (`noteWindowUsage`; no read or call
   of its own). `{v, at, account, pct, resetsAt, since, costUsd, seen}`: each agent's lifetime `totalCostUsd` is kept
   in `seen`, and only its increase while on the main account adds to `costUsd`; the first state counts nothing
-  (`since` is then), an agent never seen adds all of its cost, a cost that went down starts over, a new window (reset
+  (`since` is then), an agent not in `seen` adds all of its cost only when created at or after `since` (the listing is
+  paged at 200 and leaves archived agents out, so one that comes back is not new), a cost that went down starts over, a new window (reset
   moved by over 10 min, or passed) starts at 0. Rewritten whole (temp name, rename), only when it changed. It counts
   Paseo agents only: a model call that isn't one (a plugin's own CLI call) isn't in it (`window-usage.test.ts`).
 - `server/store.ts` owns the one-time v0.1 `super-session` to `smart-session` directory migration.

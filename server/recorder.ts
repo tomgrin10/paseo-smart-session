@@ -226,7 +226,7 @@ async function noteWindowUsage(snapshot: ZeroSubSnapshot | null, agents: readonl
   await updateWindowUsage({
     account,
     reading: five === undefined ? null : { pct: five.pct, resetsAt: five.resetsAt },
-    agents: agents.map((agent) => ({ id: agent.id, costUsd: agent.costUsd, account: placementKey(snapshot, agent) })),
+    agents: agents.map((agent) => ({ id: agent.id, costUsd: agent.costUsd, account: placementKey(snapshot, agent), createdAt: agent.createdAt ?? null })),
   });
 }
 

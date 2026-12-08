@@ -12,7 +12,8 @@ const MIN = 60_000;
 const RESET = "2031-03-10T12:00:00.000Z";
 const MAIN = "claude-main";
 const reading = { pct: 30, resetsAt: RESET };
-const a = (id: string, costUsd: number | null, account: string | null = MAIN): CostedAgent => ({ id, costUsd, account });
+const a = (id: string, costUsd: number | null, account: string | null = MAIN, createdAt: string | null = null): CostedAgent => ({ id, costUsd, account, createdAt });
+const at = (minute: number) => new Date(T0 + minute * MIN).toISOString();
 const step = (previous: WindowUsage | null, minute: number, agents: CostedAgent[], r: { pct: number; resetsAt: string | null } | null = reading) =>
   advanceWindowUsage(previous, { now: T0 + minute * MIN, account: MAIN, reading: r, agents });
 
@@ -27,9 +28,9 @@ test("window usage: the first minute only takes each agent's cost as its startin
 
 test("window usage: increases add up, a new agent adds all of its cost, a restarted cost counts from 0", () => {
   let s = step(null, 0, [a("agent-1", 40)]);
-  s = step(s, 1, [a("agent-1", 41.25), a("agent-new", 0.5)]);
+  s = step(s, 1, [a("agent-1", 41.25), a("agent-new", 0.5, MAIN, at(1))]);
   assert.equal(s.costUsd, 1.75);
-  s = step(s, 2, [a("agent-1", 0.25), a("agent-new", 0.5)]);
+  s = step(s, 2, [a("agent-1", 0.25), a("agent-new", 0.5, MAIN, at(1))]);
   assert.equal(s.costUsd, 2);
 });
 
@@ -104,4 +105,27 @@ test("window usage: the writer replaces the file atomically and keeps counting a
     else process.env.PASEO_HOME = before;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("window usage: an agent that leaves the listing and comes back adds only its increase", () => {
+  // The listing is paged and leaves archived agents out: an idle agent past the 200th row drops out of `seen`.
+  let s = step(null, 0, [a("agent-old", 500, MAIN, "2031-02-01T00:00:00.000Z"), a("agent-1", 1)]);
+  s = step(s, 1, [a("agent-1", 2)]);
+  assert.equal(s.seen["agent-old"], undefined);
+  s = step(s, 2, [a("agent-1", 2), a("agent-old", 503, MAIN, "2031-02-01T00:00:00.000Z")]);
+  assert.equal(s.costUsd, 1, "its lifetime cost is its starting point, not this window's");
+  s = step(s, 3, [a("agent-1", 2), a("agent-old", 504, MAIN, "2031-02-01T00:00:00.000Z")]);
+  assert.equal(s.costUsd, 2);
+  // Without a creation time it is never taken for new either.
+  s = step(s, 4, [a("agent-1", 2), a("agent-unknown", 80)]);
+  assert.equal(s.costUsd, 2);
+});
+
+test("window usage: an agent created inside the window adds all of its cost, even when first listed later", () => {
+  let s = step(null, 0, [a("agent-1", 1)]);
+  s = step(s, 5, [a("agent-1", 1), a("agent-late", 3.5, MAIN, at(2))]);
+  assert.equal(s.costUsd, 3.5);
+  // Created before counting began: not this window's.
+  s = step(s, 6, [a("agent-1", 1), a("agent-late", 3.5, MAIN, at(2)), a("agent-before", 9, MAIN, at(-1))]);
+  assert.equal(s.costUsd, 3.5);
 });
