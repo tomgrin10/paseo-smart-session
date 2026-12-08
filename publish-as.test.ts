@@ -47,9 +47,13 @@ test("classify: only a publish creates or changes a page", () => {
   assert.deepEqual(classify({ type_url: "https://claude.ai/type/x", title: "Deck" }), { kind: "create", filePath: null });
   assert.deepEqual(classify({ file_path: "/a.html", url: `${URL}/` }), { kind: "update", url: URL });
   assert.deepEqual(classify({ asset: true, url: URL, file_path: "/a.png" }), { kind: "update", url: URL });
-  for (const action of ["list", "open", "quickstart", "delete", "pin", "unpin"]) {
-    assert.deepEqual(classify({ action, url: URL }), { kind: "other" }, action);
+  for (const action of ["quickstart", "delete"]) {
+    assert.deepEqual(classify({ action, url: URL }), action === "quickstart" ? { kind: "account" } : { kind: "other" }, action);
   }
+  // What the person sees is the target's: showing, pinning, listing their pages, the types they have.
+  for (const action of ["open", "pin", "unpin"]) assert.deepEqual(classify({ action, url: `${URL}/` }), { kind: "show", url: URL }, action);
+  assert.deepEqual(classify({ action: "list" }), { kind: "account" });
+  assert.deepEqual(classify({ action: "list", scope: "types" }), { kind: "account" });
   // Calls on an existing page run as its owner.
   assert.deepEqual(classify({ action: "read", url: URL }), { kind: "access", url: URL });
   assert.deepEqual(classify({ action: "list", url: URL, scope: "files" }), { kind: "access", url: URL });
@@ -68,8 +72,12 @@ test("decision table: account × action", () => {
     ["seat updates an unrecorded page", base({ file_path: "/work/page.html", url: "https://claude.ai/artifact/Old" }), "redirect"],
     ["seat uploads an asset to an unrecorded page", base({ asset: true, url: "https://claude.ai/artifact/Old", file_path: "/a.png" }), "redirect"],
     ["seat reads a page main owns", base({ action: "read", url: URL }, { pages: [ours] }), "redirect"],
-    ["seat lists", base({ action: "list" }), "pass:not-a-publish"],
-    ["seat starts from quickstart", base({ action: "quickstart", intent: "other" }), "pass:not-a-publish"],
+    ["seat lists", base({ action: "list" }), "redirect"],
+    ["seat starts from quickstart", base({ action: "quickstart", intent: "other" }), "redirect"],
+    ["seat opens a page main owns", base({ action: "open", url: URL }, { pages: [ours] }), "redirect"],
+    ["seat pins an unrecorded page", base({ action: "pin", url: URL }), "redirect"],
+    ["main session opens its page", base({ action: "open", url: URL }, { callerAgentId: MAIN, pages: [ours] }), "pass:on-target"],
+    ["main session lists", base({ action: "list" }, { callerAgentId: MAIN }), "pass:on-target"],
     ["seat deletes a page we made", base({ action: "delete", url: URL }, { pages: [ours] }), "pass:not-a-publish"],
     ["main session publishes", base({ file_path: "/p.html" }, { callerAgentId: MAIN }), "pass:on-target"],
     ["a session ZeroSub never routed (CLI login)", base({ file_path: "/p.html" }, { callerAgentId: "unknown" }), "pass:on-target"],
@@ -132,9 +140,11 @@ test("invariant: a limited owner takes a publish only with the setting on and cr
   // A limit that has passed is room again.
   const passed = decide(base({ file_path: "/p.html" }, { zerosub: parseZeroSub(limitedState(), reading(ON), {})!, now: Date.parse(LIMITED_UNTIL) + 1, settings: { enabled: true, accountId: null } }) as HookInput) as any;
   assert.equal(passed.decision, "redirect");
-  // An unrecorded url is only a guess at main: a limited main doesn't refuse it, the call runs as it was.
-  const unknown = decide(base({ file_path: "/p.html", url: "https://claude.ai/artifact/Old" }, { zerosub: parseZeroSub(limitedState(), reading(ON), {})!, now: NOW_13 }) as HookInput);
-  assert.equal(unknown.decision, "pass");
+  // An unrecorded url is only a guess at main: a read of it runs as it was when main is limited, but an
+  // update never runs on the seat (it would make or keep a page the person can't open).
+  const limited = { zerosub: parseZeroSub(limitedState(), reading(ON), {})!, now: NOW_13 };
+  assert.equal(decide(base({ action: "read", url: "https://claude.ai/artifact/Old" }, limited) as HookInput).decision, "pass");
+  assert.equal(decide(base({ file_path: "/p.html", url: "https://claude.ai/artifact/Old" }, limited) as HookInput).decision, "refuse");
 });
 
 test("a refused publish names the reason and the fix (pinned)", () => {
@@ -378,8 +388,11 @@ test("main session → passthrough; helper env → passthrough; a call with no p
   const { work, call, helpers } = await setupHost(STATE);
   assert.equal(await publishAsHook(event(work, { file_path: "page.html" }), { env: { PASEO_AGENT_ID: MAIN }, call, native: true }), null);
   assert.equal(await publishAsHook(event(work, { file_path: "page.html" }), { env: { PASEO_AGENT_ID: SEAT, SMART_SESSION_PUBLISH_HELPER: "1" }, call, native: true }), null);
-  assert.equal(await publishAsHook(event(work, { action: "list" }), { env: { PASEO_AGENT_ID: SEAT }, call: () => { throw new Error("no daemon call for a listing"); }, native: true }), null);
-  assert.equal(await publishAsHook(event(work, { action: "quickstart", intent: "other" }), { env: { PASEO_AGENT_ID: SEAT }, call: () => { throw new Error("no daemon call"); }, native: true }), null);
+  // A listing and quickstart are the main account's (class 7 in publish-as-routing.test.ts); a delete
+  // and an open with no page never reach the daemon.
+  assert.equal(await publishAsHook(event(work, { action: "delete", url: URL }), { env: { PASEO_AGENT_ID: SEAT }, call: () => { throw new Error("no daemon call for a delete"); }, native: true }), null);
+  assert.equal(await publishAsHook(event(work, { action: "open" }), { env: { PASEO_AGENT_ID: SEAT }, call: () => { throw new Error("no daemon call"); }, native: true }), null);
+  assert.equal(await publishAsHook(event(work, { action: "list" }), { env: { PASEO_AGENT_ID: MAIN }, call, native: true }), null, "main lists its own");
   assert.equal(helpers.length, 0);
 });
 

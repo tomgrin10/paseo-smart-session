@@ -245,7 +245,7 @@ export const InstallReportSchema = z.object({
    * ZeroSub account homes whose settings.json isn't a link to the main one, so these hooks don't
    * reach their sessions. Read-only; `line` names the fix. Absent from older plugins.
    */
-  homes: z.array(z.object({ accountId: z.string(), problem: z.enum(["copy", "elsewhere", "missing"]), line: z.string() })).optional(),
+  homes: z.array(z.object({ accountId: z.string(), problem: z.enum(["copy", "elsewhere", "missing", "stale"]), line: z.string() })).optional(),
 });
 
 /** The state of the Claude Code integration, re-reconciled on demand. */

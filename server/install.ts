@@ -118,7 +118,7 @@ export interface InstallReport {
   readonly mcp: "present" | "added" | "updated" | "unavailable" | "skipped" | "session";
   readonly error: string | null;
   /** ZeroSub account homes whose settings.json no longer links to this one (read-only check). */
-  readonly homes?: { accountId: string; problem: "copy" | "elsewhere" | "missing"; line: string }[];
+  readonly homes?: { accountId: string; problem: "copy" | "elsewhere" | "missing" | "stale"; line: string }[];
   /** This load isn't the default Paseo home and the file isn't in its own HOME or config dir: nothing of its was added. */
   readonly managedBy?: string;
 }

@@ -11,7 +11,8 @@
  *
  * A call on an existing page (an Artifact read or file listing, ArtifactData, ArtifactComments)
  * that another account owns runs on that account the same way, and its result comes back the same
- * way. The `PostToolUse` record tells the plugin which account owns each page a session publishes
+ * way. `open`, `pin`, `unpin`, `list` without a url and `quickstart` run on the target, since the
+ * person views pages there; a page the target can't see is never opened on the caller's account. The `PostToolUse` record tells the plugin which account owns each page a session publishes
  * or reads directly, so its pages stay reachable after the session moves to another account.
  *
  * It never fails the turn: anything unexpected (no daemon, an old plugin, a malformed event) lets
@@ -46,7 +47,11 @@ export function mayRoute(tool, input) {
   if (tool !== "Artifact") return false;
   const action = filled(input.action) ? input.action.trim() : "publish";
   if (action === "read") return filled(input.url);
-  if (action === "list") return filled(input.url) && (input.scope === "files" || input.scope === "assets");
+  // Showing or pinning a page, and the account-wide list and quickstart, are the target's (what the
+  // person views); mirrors `classify` in `shared/publish-as.ts`.
+  if (action === "open" || action === "pin" || action === "unpin") return filled(input.url);
+  if (action === "quickstart") return true;
+  if (action === "list") return filled(input.url) ? (input.scope === "files" || input.scope === "assets") : true;
   return mayPublish(input);
 }
 

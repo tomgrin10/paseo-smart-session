@@ -28,10 +28,13 @@ import {
   HELPER_LABEL,
   accessPrompt,
   accessReason,
+  classify,
   conflictReason,
   decide,
   failureReason,
   isNoAccess,
+  isReadCall,
+  notTargetPageReason,
   normalizeUrl,
   ownerName,
   publishPrompt,
@@ -83,6 +86,11 @@ export interface PublishResult {
   readonly unchanged?: boolean;
   /** The routed tool, for what the model is told. */
   readonly tool?: string;
+  /**
+   * A call that isn't a read, on this url: one the target can't see never falls back to the caller.
+   * `show` for an open/pin/unpin, `update` for a republish, asset upload, or data or comment write.
+   */
+  readonly noFallback?: { url: string; kind: "show" | "update" };
 }
 
 /** Everything the helper run needs from the outside world, so tests can stand in for the daemon. */
@@ -560,7 +568,10 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
       await rm(join(stageRoot, jobId), { recursive: true, force: true }).catch(() => undefined);
     }
   };
-  const promise = tail.then(run, run).then(async (result) => {
+  const noFallback = typeof plan.input.url === "string" && !isReadCall(plan.input, plan.tool)
+    ? { url: plan.input.url, kind: classify(plan.input, plan.tool).kind === "show" ? "show" as const : "update" as const }
+    : null;
+  const promise = tail.then(run, run).then((result) => (noFallback ? { ...result, noFallback } : result)).then(async (result) => {
     if (result.helperId) helpers.delete(result.helperId);
     const at = new Date().toISOString();
     if (request.callerAgentId && result.url) {
@@ -650,6 +661,10 @@ export function describeResult(result: PublishResult, native: boolean): string {
  * a guess at the owner that the target couldn't see runs as it was, on the caller's own account.
  */
 export function describeWait(result: PublishResult, native: boolean): { text: string; allow: boolean } {
+  if (result.outcome === "not-owner" && result.noFallback) {
+    // On the caller's account it would show, make or keep a page the person can't open.
+    return { allow: false, text: notTargetPageReason(result.noFallback.url, result.owner, null, result.noFallback.kind) };
+  }
   if (result.outcome === "not-owner") {
     return { allow: true, text: `Smart Session tried this on ${result.owner}, but it isn't a page the main Claude account can open, so it runs on this session's own account as asked.` };
   }

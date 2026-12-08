@@ -102,6 +102,9 @@ function helperOps(svc: Service, options: { account?: string; failAuth?: number;
       svc.live.set(target, { version: next, html: "<p>new</p>", owner: pinned });
       return `Published /stage/page.html at ${target} (Version 2, version id ${next})\n\nTo update: publish the same file path here.`;
     }
+    // The real wording of a shown page (an `open` checks the page with the session's own sign-in).
+    if (tool === "Artifact" && action === "open") return `Opened the Artifact at ${url} for the user. Nothing was published or changed.`;
+    if (tool === "Artifact" && action === "list" && !url) return `Your artifacts (${pinned}): ${[...svc.live].filter(([, page]) => page.owner === pinned).map(([address]) => address).join(", ")}`;
     return JSON.stringify({ tool, ok: true, docs: [{ id: "row-1" }] });
   };
   const ops: HelperOps = {
@@ -208,14 +211,39 @@ test("class 1: routing follows the recorded owner, whichever account the caller 
   assert.equal(guess.guess, true, "an unrecorded url is a guess");
 });
 
-test("class 1: a guess main can't see falls back to the seat's own call", async () => {
+test("class 1: an update main can't see is never made on the seat; a read of it falls back", async () => {
+  // An update on the seat makes or keeps a seat page whose link reaches the person (2026-12-08). A read
+  // reaches no one, so a page only a seat can see stays readable.
   const svc = service();
   svc.live.set(OTHER_URL, { version: "v4", html: "<p>seat</p>", owner: "claude-seat" });
   const host = await setupHost(STATE, undefined, svc);
-  const out = await publishAsHook(pre(host.work, { file_path: "page.html", url: OTHER_URL }), { env: { PASEO_AGENT_ID: SEAT }, call: host.call, native: true }) as any;
-  assert.equal(out?.hookSpecificOutput?.permissionDecision, undefined, "the call goes through on the seat");
-  assert.match(out.hookSpecificOutput.additionalContext, /isn't a page the main Claude account can open/);
-  assert.equal(host.runs().at(-1).outcome, "not-owner");
+  const env = { PASEO_AGENT_ID: SEAT };
+  for (const [tool, input] of [
+    ["Artifact", { file_path: "page.html", url: OTHER_URL }],
+    ["Artifact", { asset: true, url: OTHER_URL, file_path: "page.html" }],
+    ["ArtifactData", { action: "set", url: OTHER_URL, collection: "rows", doc_id: "r1", data: { a: 1 } }],
+  ] as const) {
+    const out = await publishAsHook(pre(host.work, input, tool), { env, call: host.call, native: true }) as any;
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, "deny", `${tool}: never runs on the seat`);
+    assert.match(reason(out), /^Not published: .* can't open it there\./, tool);
+    assert.match(reason(out), /publish its file again without url/, tool);
+    assert.equal(host.runs().at(-1).outcome, "not-owner", tool);
+  }
+  // A signed-out main is no excuse either: a guess at an update is refused, not run on the seat.
+  const signedOut = state({ [SEAT]: "claude-seat" }, ACCOUNTS.map((account) => account.id === "claude-main" ? { ...account, signedIn: false } : account));
+  assert.equal(verdict(shared.decide(base({ file_path: "/p.html", url: OTHER_URL }, { zerosub: snapshot(signedOut) }))), "refuse:target-unusable");
+  assert.equal(verdict(shared.decide(base({ action: "read", url: OTHER_URL }, { zerosub: snapshot(signedOut) }))), "pass:owner-unusable");
+  for (const [tool, input] of [
+    ["Artifact", { action: "read", url: OTHER_URL }],
+    ["Artifact", { action: "list", url: OTHER_URL, scope: "files" }],
+    ["ArtifactData", { action: "get", url: OTHER_URL, collection: "rows", doc_id: "r1" }],
+    ["ArtifactComments", { action: "read", url: OTHER_URL }],
+  ] as const) {
+    const out = await publishAsHook(pre(host.work, input, tool), { env, call: host.call, native: true }) as any;
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, undefined, `${tool} ${input.action}: the read goes through on the seat`);
+    assert.match(out.hookSpecificOutput.additionalContext, /isn't a page the main Claude account can open/, tool);
+  }
+  assert.ok(svc.calls.every((call) => call.account === "claude-main"), "the helper only ever ran on main");
 });
 
 // ------------------------------------------------------------------ class 2: the other artifact tools
@@ -242,9 +270,70 @@ test("class 2: ArtifactData, ArtifactComments and a read of a main page from a s
   assert.equal(readFileSync(saved!, "utf8"), "<p>live</p>");
   // The caller has now seen v1, so an update from it isn't a conflict.
   assert.equal(host.pages().find((row) => row.callerAgentId === SEAT)?.versionId, "v1");
-  // Not routed: an action that takes no url, and the same calls from a session on main.
-  assert.equal(shared.classify({ action: "list" }).kind, "other");
+  // Not routed: the same calls from a session on main.
   assert.equal(verdict(shared.decide(base({ action: "read", url: URL }, { callerAgentId: MOVER, pages: [page({})] }))), "pass:owner");
+});
+
+// ------------------------------------------------------------------ class 7: opening and viewing
+//
+// The person views every page as the publish-as target (2026-12-08: "you opened an artifact not on
+// the main claude account"). `open`, `pin` and `unpin` used to pass through, so a seat session
+// checked and showed pages with the seat's sign-in, and `list` listed the seat's pages, whose links
+// then went to the person. Auto-open after a publish happens in the session that publishes, which is
+// the helper on the target.
+
+test("class 7: open, pin and unpin of a main page from a seat run on main", async () => {
+  const host = await setupHost(STATE);
+  const env = { PASEO_AGENT_ID: SEAT };
+  for (const action of ["open", "pin", "unpin"]) {
+    const out = await publishAsHook(pre(host.work, { action, url: URL }), { env, call: host.call, native: true });
+    assert.equal((out as any)?.hookSpecificOutput?.permissionDecision, "deny", action);
+    assert.match(reason(out), /^Ran on the main Claude account/, action);
+    assert.equal(host.svc.calls.at(-1)!.account, "claude-main", action);
+    assert.equal(host.svc.calls.at(-1)!.input.action, action, action);
+  }
+  assert.match(reason(await publishAsHook(pre(host.work, { action: "open", url: URL }), { env, call: host.call, native: true })), /Opened the Artifact at/);
+});
+
+test("class 7: a page main can't see is never opened on the seat", async () => {
+  const svc = service();
+  svc.live.set(OTHER_URL, { version: "v1", html: "<p>seat</p>", owner: "claude-seat" });
+  const host = await setupHost(STATE, undefined, svc);
+  const env = { PASEO_AGENT_ID: SEAT };
+  // Nobody recorded it: tried on main, which can't see it. A read would fall back; an open doesn't.
+  const out = await publishAsHook(pre(host.work, { action: "open", url: OTHER_URL }), { env, call: host.call, native: true });
+  assert.equal((out as any)?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(reason(out), /^Not opened: .* can't open it there\. Nothing was opened or pinned\./);
+  assert.match(reason(out), /publish its file again without url/);
+  assert.deepEqual(svc.calls.map((c) => `${c.input.action}@${c.account}`), ["open@claude-main"], "never run on the seat");
+  // A recorded seat page is refused before any helper starts, from any session.
+  for (const caller of [SEAT, MOVER]) {
+    const decision = shared.decide(base({ action: "open", url: OTHER_URL }, { callerAgentId: caller, pages: [page({ url: OTHER_URL, accountId: "claude-seat" })] }));
+    assert.equal(verdict(decision), "refuse:not-target-page", caller);
+    assert.match((decision as any).note, /belongs to the Claude account claude-seat|belongs to bob/, caller);
+  }
+});
+
+test("class 7: a seat's list and quickstart are the main account's", async () => {
+  const svc = service();
+  svc.live.set(OTHER_URL, { version: "v1", html: "<p>seat</p>", owner: "claude-seat" });
+  const host = await setupHost(STATE, undefined, svc);
+  const out = await publishAsHook(pre(host.work, { action: "list" }), { env: { PASEO_AGENT_ID: SEAT }, call: host.call, native: true });
+  assert.match(reason(out), /^Ran on the main Claude account/);
+  assert.match(reason(out), new RegExp(URL));
+  assert.doesNotMatch(reason(out), new RegExp(OTHER_URL), "no seat page reaches the person through a list");
+  assert.equal(verdict(shared.decide(base({ action: "quickstart", intent: "other" }))), "redirect:claude-main");
+  assert.equal(verdict(shared.decide(base({ action: "list" }, { callerAgentId: MOVER }))), "pass:on-target");
+  // A delete stays with the caller: it needs the person's OK, which a helper can't ask for.
+  assert.equal(shared.classify({ action: "delete", url: URL }).kind, "other");
+});
+
+test("class 7: a publish's auto-open happens on main, because the helper on main publishes", async () => {
+  const host = await setupHost(STATE);
+  const out = await publishAsHook(pre(host.work, { file_path: "page.html", auto_open: "after_first_write" }), { env: { PASEO_AGENT_ID: SEAT }, call: host.call, native: true });
+  assert.match(reason(out), /^Published as the main Claude account/);
+  assert.deepEqual(host.svc.calls.map((c) => `${c.input.action ?? "publish"}@${c.account}`), ["publish@claude-main"]);
+  assert.equal(host.svc.calls[0]!.input.auto_open, "after_first_write", "the helper's own publish carries the auto-open");
 });
 
 // ------------------------------------------------------------------ class 3: concurrent edits

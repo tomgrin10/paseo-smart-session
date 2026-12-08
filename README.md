@@ -97,7 +97,8 @@ Paseo's card shows one thing Smart Session's card won't: the login email. Smart 
 An artifact belongs to the Claude account of the session that publishes it. Under ZeroSub an agent may run on a seat account, and then you can't open, share or edit the pages it publishes. Smart Session hands those publishes to your main account, so agents don't have to know about it:
 
 - **A hook on the Artifact tool.** When a session on another Claude account publishes a page, a short-lived helper agent (Haiku, in the background) on your main account publishes the same file instead. The agent gets the link back in place of its own publish, with a note that it's done and not to retry. It takes 10 to 30 seconds. The helper is archived as soon as it answers, also when it fails or times out, and only one runs at a time.
-- **Updates follow.** Republishing the same file, or publishing to a url made this way, goes back to the main account and updates that page. A page the session published on its own account before keeps its owner: only that account can update it, so those calls pass through untouched. Reading, listing, quickstart, deleting and pinning always pass through.
+- **Updates follow.** Republishing the same file, or publishing to a url made this way, goes back to the main account and updates that page. A page the session published on its own account before keeps its owner: only that account can update it, so those calls pass through untouched. Reading a page goes to whichever account owns it.
+- **You see what your main account sees.** Opening, pinning and unpinning a page, listing artifacts and quickstart run on your main account, so any link the agent shares or opens is one you can open. A page your main account can't see is never opened, updated or written to on the seat: the agent is told it's not yours and to publish the file again, which makes a copy on your main account. Reading such a page still works. Deleting stays with the session, since it needs your confirmation.
 - **What stays with the helper.** Comments on such a page go to your main account, not to the agent that asked for it: the helper that published it, and its comment watch, are gone once it answers.
 - **For agents too.** `publish_as` publishes a file as the main account (or another account) explicitly, and `publish_as_settings` reads or changes the setting.
 
@@ -164,7 +165,7 @@ Everything is on one screen, **Settings → Plugins → Smart Session**, in the 
 | Display | Sidebar row | On | |
 | | Pill on every session | On | A paused session keeps its pill either way |
 | | Replace Paseo's Claude usage card | On | Paseo 0.16+, web and desktop |
-| Claude Code | Register the hooks | On | Keep the hooks the features that are on need: context and compaction with Smart Compact, publishing with Publish artifacts as the main account. Turning a feature off removes its hooks. Flags a ZeroSub account home whose settings no longer link to these, so the hooks miss its sessions |
+| Claude Code | Register the hooks | On | Keep the hooks the features that are on need: context and compaction with Smart Compact, publishing with Publish artifacts as the main account. Turning a feature off removes its hooks. Flags a ZeroSub account whose settings lack these hooks, so they miss its sessions |
 | Limit timing | Pause at, check interval, wait after reset, spacing, continuation message, providers, windows | 100%, 15s, 30s, 5s | Behind **Edit**; each field is checked on its own |
 
 Hiding the row or the pill never turns a feature off.
