@@ -2,6 +2,19 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.3 (2026-12-09)
+
+A session that stops on an API rate limit while your plan still has room now continues by itself, and on Paseo 0.20.3 the usage card keeps closer pace with Paseo's own.
+
+### Fixed
+
+- Retry transient errors now continues a session whose turn failed on an API rate limit (429) while the plan still has room, after 3, 10, 30 and 60 minutes. Before, nothing picked these up.
+
+### Improved
+
+- On Paseo 0.20.3 and later, Smart Session's usage card refreshes every minute, so it matches Paseo's own Claude card more often and the two show side by side less.
+- On Paseo 0.20.3 and later, Smart Session's chat rows recognise its tools by the server and tool Paseo names on each call, whatever the provider calls them.
+
 ## 3.9.2 (2026-12-08)
 
 With Publish artifacts as the main account on, links that sessions on other Claude accounts share now open on your main account.
