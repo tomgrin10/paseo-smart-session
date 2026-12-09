@@ -4,9 +4,13 @@
  * reached your Opus 4.5 limit") or a budget ("out of usage credits", "team's shared budget"); every notice
  * `limit-notice.ts` knows for Claude and Codex matches (`guard-engine.test.ts`).
  */
-export const PLAN_LIMIT = /usage limit|hit your (?:[\w'’-]+ ){0,3}(?:limit|budget)|reached your (?:[\w.-]+ ){1,3}limit|out of (?:usage|extra usage|credits)\b|spend cap|quota|limit reached/i;
-/** The API throttling requests (429) while the plan may still have room. */
-export const API_RATE_LIMIT = /\b429\b|rate.?limit|exceeded.*limit|limit.*exceeded|too many requests/i;
+/**
+ * The plan ran out, or anything else over a limit that a retry can't fix ("exceeded the maximum context limit",
+ * "exceeded your monthly spend limit"): never retried. "Rate limit reached" is the API throttling, not this.
+ */
+export const PLAN_LIMIT = /usage limit|hit your (?:[\w'’-]+ ){0,3}(?:limit|budget)|reached your (?:[\w.-]+ ){1,3}limit|out of (?:usage|extra usage|credits)\b|spend cap|quota|(?<!rate[ _-]?)limit reached|exceeded(?!.*rate.?limit).*limit|(?<!rate[ _-]?)limit.*exceeded/i;
+/** The API throttling requests (429) while the plan may still have room. Checked after `PLAN_LIMIT`. */
+export const API_RATE_LIMIT = /\b429\b|rate.?limit|too many requests/i;
 export const QUOTA_FAILURE = new RegExp(`${PLAN_LIMIT.source}|${API_RATE_LIMIT.source}`, "i");
 /** Ordered exclusions and transient classes, shared by event and pre-send checks. */
 export const TRANSIENT_PATTERNS: readonly { kind: TransientClass | null; pattern: RegExp }[] = [

@@ -25,9 +25,11 @@ const matches = [
   ['API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}', "ratelimit"],
   ["Rate limit exceeded", "ratelimit"],
   ["rate limit: 503", "ratelimit"],
+  ["Rate limit reached for requests", "ratelimit"],
+  ["This request would exceed the rate limit for your organization", "ratelimit"],
 ] as const;
 for (const [message, kind] of matches) test(`classifies ${message}`, () => assert.equal(classifyTransient(message), kind));
-for (const message of ["401 Unauthorized", "403 Forbidden", "Failed to authenticate", "Login expired", "usage limit reached", "quota exceeded", "You've hit your 5-hour limit · resets 2am (America/Toronto)", "You’ve hit your weekly limit · resets Mon 9am", "You've reached your Opus 4.5 limit", "You're out of usage credits", "You've hit your team's shared budget", "401 rate limit", "expired token: overloaded", "401 Attention Required cf-ray", "ENOENT", "", "file 500 missing", "processed 529 files", "authentication failed: timeout", "not logged in: overloaded"]) {
+for (const message of ["401 Unauthorized", "403 Forbidden", "Failed to authenticate", "Login expired", "usage limit reached", "quota exceeded", "You've hit your 5-hour limit · resets 2am (America/Toronto)", "You’ve hit your weekly limit · resets Mon 9am", "You've reached your Opus 4.5 limit", "You're out of usage credits", "You've hit your team's shared budget", "Request exceeded the maximum context limit", "You have exceeded your monthly spend limit", "Output limit exceeded", "401 rate limit", "expired token: overloaded", "401 Attention Required cf-ray", "ENOENT", "", "file 500 missing", "processed 529 files", "authentication failed: timeout", "not logged in: overloaded"]) {
   test(`does not retry ${message || "empty errors"}`, () => assert.equal(classifyTransient(message), null));
 }
 
