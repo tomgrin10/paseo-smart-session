@@ -6,7 +6,7 @@ import { builtinEntry, legacyListing, mergeBuiltin, type BuiltinReading } from "
 import type { Subscription, SubscriptionWindow } from "./shared/subscriptions.ts";
 import { buildReport, hideableCards, withBuiltin, type SourceState } from "./shared/usage-source.ts";
 import { fromPaseoProviderUsage } from "./shared/usage.ts";
-import { behind, capture, captured, forgetBuiltin, noteBuilt } from "./server/builtin-usage.ts";
+import { behind, capture, captured, expiryPlan, forgetBuiltin, noteBuilt } from "./server/builtin-usage.ts";
 import { createHash } from "node:crypto";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
@@ -194,4 +194,23 @@ test("hiding Paseo's card loses neither its plan tier nor its Extra usage row", 
   if (report.status !== "available") return;
   assert.equal(report.planLabel, "Account 2 · Team 5x");
   assert.deepEqual(report.details!.find((d) => d.id === "extra_usage"), { id: "extra_usage", label: "Extra usage", value: "$4.20 of $50.00" });
+});
+
+test("each built-in reading gets one expiry refresh, so a daemon that keeps it longer (Paseo 0.20.3: 15 min) isn't asked every tick", () => {
+  const fetchedAt = "2026-03-02T10:00:00.000Z";
+  const at = Date.parse(fetchedAt);
+  const readings = [{ ours: "smart-session:acct-q", fetchedAt, fired: undefined as string | undefined }];
+  // Before the 5-minute mark: one timer for that moment.
+  const before = expiryPlan(readings, at + 60_000);
+  assert.deepEqual(before?.ids, ["smart-session:acct-q"]);
+  assert.equal(before?.delay, 4 * 60_000 + 1_500);
+  // Past it (0.20.3 still serves the same reading from cache): due now, once.
+  assert.equal(expiryPlan(readings, at + 7 * 60_000)?.delay, 1_500);
+  // Fired for this reading already: the next minute tick schedules nothing until the reading changes.
+  assert.equal(expiryPlan([{ ...readings[0]!, fired: fetchedAt }], at + 8 * 60_000), null);
+  const newer = "2026-03-02T10:15:00.000Z";
+  assert.equal(expiryPlan([{ ...readings[0]!, fetchedAt: newer, fired: fetchedAt }], Date.parse(newer) + 60_000)?.delay, 4 * 60_000 + 1_500);
+  // Only readings not yet fired for ride along.
+  const two = expiryPlan([{ ...readings[0]!, fired: fetchedAt }, { ours: "smart-session:acct-r", fetchedAt, fired: undefined }], at + 7 * 60_000);
+  assert.deepEqual(two?.ids, ["smart-session:acct-r"]);
 });

@@ -35,14 +35,20 @@ export const PromptCardSchema = z.object({
 });
 export type PromptCard = z.infer<typeof PromptCardSchema>;
 
+/** The MCP server and tool Paseo 0.20.3+ puts on a tool call (`item.mcp`). Unset on older daemons. */
+export type McpTool = { server: string; tool: string };
+
 /**
  * Claude records mcp__smart-session__context_status and Codex smart-session.context_status from the
  * stdio server; served natively through Paseo's MCP they are mcp__paseo__smart_context_status and
- * paseo.smart_context_status.
+ * paseo.smart_context_status. Paseo 0.20.3 names the server and tool on the call itself (`mcp`, getpaseo/paseo#12492);
+ * when it's set it decides, and the name is read only for older daemons or a call Paseo couldn't split.
  */
-export function smartSessionTool(name: string): SmartSessionTool | null {
-  const match = /^(?:mcp__)?(?:smart-session(?:__|\.|\/|:)|paseo(?:__|\.|\/|:)smart_)([a-z_]+)$/.exec(name);
-  return match && (SMART_SESSION_TOOLS as readonly string[]).includes(match[1]!) ? (match[1] as SmartSessionTool) : null;
+export function smartSessionTool(name: string, mcp?: McpTool | null): SmartSessionTool | null {
+  const bare = mcp && typeof mcp.server === "string" && typeof mcp.tool === "string"
+    ? mcp.server === "smart-session" ? mcp.tool : mcp.server === "paseo" && mcp.tool.startsWith("smart_") ? mcp.tool.slice("smart_".length) : null
+    : /^(?:mcp__)?(?:smart-session(?:__|\.|\/|:)|paseo(?:__|\.|\/|:)smart_)([a-z_]+)$/.exec(name)?.[1] ?? null;
+  return bare !== null && (SMART_SESSION_TOOLS as readonly string[]).includes(bare) ? (bare as SmartSessionTool) : null;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -121,14 +127,14 @@ export const TOOL_PRESENTATION: Record<SmartSessionTool, "routine" | "moment"> =
 };
 
 /** The chat row for a tool call, or null to leave it as Paseo's own grouped tool call. */
-export function chatToolRow(name: string, status: string, detail: unknown, error: unknown): ToolRow | null {
-  const tool = smartSessionTool(name);
-  return tool !== null && TOOL_PRESENTATION[tool] === "moment" ? toolRow(name, status, detail, error) : null;
+export function chatToolRow(name: string, status: string, detail: unknown, error: unknown, mcp?: McpTool | null): ToolRow | null {
+  const tool = smartSessionTool(name, mcp);
+  return tool !== null && TOOL_PRESENTATION[tool] === "moment" ? toolRow(name, status, detail, error, mcp) : null;
 }
 
 /** Builds a row from a tool call, or null when the call is not one of Smart Session's. */
-export function toolRow(name: string, status: string, detail: unknown, error: unknown): ToolRow | null {
-  const tool = smartSessionTool(name);
+export function toolRow(name: string, status: string, detail: unknown, error: unknown, mcp?: McpTool | null): ToolRow | null {
+  const tool = smartSessionTool(name, mcp);
   if (tool === null) return null;
   const input = record(detail) && record(detail.input) ? detail.input : {};
   const output = record(detail) && "output" in detail ? (readText(detail.output) ?? "") : "";

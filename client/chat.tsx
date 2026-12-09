@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 
-import { PROMPT_CARD_KIND, PromptCardSchema, TOOL_ROW_KIND, ToolRowSchema, fileName, promptCard, chatToolRow, type PromptCard, type ToolRow } from "../shared/chat";
+import { PROMPT_CARD_KIND, PromptCardSchema, TOOL_ROW_KIND, ToolRowSchema, fileName, promptCard, chatToolRow, type McpTool, type PromptCard, type ToolRow } from "../shared/chat";
 import { raised } from "./theme";
 
 const ICONS: Record<ToolRow["tool"], string> = {
@@ -112,7 +112,8 @@ export function contributeChat(client: PluginClientContext) {
       id: "smart-session-tool-calls",
       query: { itemType: "tool_call" },
       transform({ item }) {
-        const row = chatToolRow(item.name, item.status, item.detail, item.error);
+        // `mcp` arrived in Paseo 0.20.3 (getpaseo/paseo#12492), after the @getpaseo/plugin types this builds against.
+        const row = chatToolRow(item.name, item.status, item.detail, item.error, (item as { mcp?: McpTool }).mcp);
         return row === null ? undefined : { items: [{ type: "plugin" as const, kind: TOOL_ROW_KIND, version: 1, data: row }] };
       },
     }),

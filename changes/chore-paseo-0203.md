@@ -1,0 +1,2 @@
+- On Paseo 0.20.3 and later, Smart Session's usage card refreshes every minute, so it matches Paseo's own Claude card more often and the two show side by side less.
+- Smart Session's chat rows recognise its tools by the server and tool Paseo 0.20.3 names on each call, whatever the provider calls them.
