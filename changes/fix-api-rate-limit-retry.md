@@ -1,0 +1,1 @@
+- Retry transient errors now continues a session whose turn failed on an API rate limit (429) while the plan still has room, after 3, 10, 30 and 60 minutes. Before, nothing picked these up.

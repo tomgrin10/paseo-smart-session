@@ -21,9 +21,13 @@ const matches = [
   ["connection timeout", "timeout"],
   ["timeout", "timeout"],
   ["timed out", "timeout"],
+  ["API Error: 429 too many requests", "ratelimit"],
+  ['API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}', "ratelimit"],
+  ["Rate limit exceeded", "ratelimit"],
+  ["rate limit: 503", "ratelimit"],
 ] as const;
 for (const [message, kind] of matches) test(`classifies ${message}`, () => assert.equal(classifyTransient(message), kind));
-for (const message of ["401 Unauthorized", "403 Forbidden", "Failed to authenticate", "Login expired", "API Error: 429 too many requests", "usage limit reached", "quota exceeded", "rate limit: 503", "expired token: overloaded", "401 Attention Required cf-ray", "ENOENT", "", "file 500 missing", "processed 529 files", "authentication failed: timeout", "not logged in: overloaded"]) {
+for (const message of ["401 Unauthorized", "403 Forbidden", "Failed to authenticate", "Login expired", "usage limit reached", "quota exceeded", "You've hit your 5-hour limit · resets 2am (America/Toronto)", "You’ve hit your weekly limit · resets Mon 9am", "You've reached your Opus 4.5 limit", "You're out of usage credits", "You've hit your team's shared budget", "401 rate limit", "expired token: overloaded", "401 Attention Required cf-ray", "ENOENT", "", "file 500 missing", "processed 529 files", "authentication failed: timeout", "not logged in: overloaded"]) {
   test(`does not retry ${message || "empty errors"}`, () => assert.equal(classifyTransient(message), null));
 }
 
@@ -98,6 +102,23 @@ test("backoff is 1, 3, 10 minutes and stops after three tries for one incident",
   await h.recovery.stop();
 });
 
+test("an API rate limit is retried at 3, 10, 30 and 60 minutes, then left alone", async () => {
+  // A 429 while the plan still has room: Claude Code gave up retrying, Session Guard holds nothing
+  // (no window is full), and before this the session stayed dead.
+  const h = setup(); const message = "API Error: 429 too many requests"; await h.start(); await h.fail("a", message);
+  h.time(179_999); await h.recovery.tick(); assert.equal(h.sends.length, 0);
+  for (const [at, next] of [[180_000, 780_000], [780_000, 2_580_000], [2_580_000, 6_180_000], [6_180_000, null]] as const) {
+    h.time(at); await h.recovery.tick(); await h.fail("a", message);
+    assert.equal(h.recovery.nextAt, next);
+  }
+  assert.equal(h.sends.length, 4); assert.match(h.logs[0], /class=ratelimit try=1/);
+  await h.recovery.stop();
+});
+test("an API rate limit on a session Session Guard holds is left to the guard", async () => {
+  const h = setup(); await h.start(); await h.fail("a", "API Error: 429 too many requests"); h.blocked(true);
+  h.time(10_000_000); await h.recovery.tick(); assert.equal(h.sends.length, 0);
+  await h.recovery.stop();
+});
 test("a failed event without a matching observed turn never wakes an agent", async () => {
   const h = setup();
   h.agents.set("a", { id: "a", provider: "claude", status: "error", lastError: "API Error: 503" });

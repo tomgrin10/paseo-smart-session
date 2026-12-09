@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Connect } from "./client.ts";
 import type { Agent } from "../../shared/guard/policy.ts";
-import { classifyTransient, TRANSIENT_BACKOFF_MS, TRANSIENT_CONTINUATION, TRANSIENT_SPACING_MS, type TransientClass } from "../../shared/guard/transient.ts";
+import { classifyTransient, transientBackoff, TRANSIENT_CONTINUATION, TRANSIENT_SPACING_MS, type TransientClass } from "../../shared/guard/transient.ts";
 
 export interface RecoveryOptions {
   policy: () => Promise<boolean>; blocked: (agentId: string) => Promise<boolean>;
@@ -76,7 +76,8 @@ export class TransientRecovery {
     const incident = turn.incident ?? { id: randomUUID(), provider: snapshot.provider, messageAt: null, kind, tries: 0, due: null, awaitingStart: false };
     incident.messageAt = snapshot.lastUserMessageAt ?? null;
     incident.kind = kind;
-    incident.due = incident.tries < TRANSIENT_BACKOFF_MS.length ? this.now() + TRANSIENT_BACKOFF_MS[incident.tries] : null;
+    const backoff = transientBackoff(kind);
+    incident.due = incident.tries < backoff.length ? this.now() + backoff[incident.tries] : null;
     this.incidents.set(agentId, incident);
     this.arm();
   }
