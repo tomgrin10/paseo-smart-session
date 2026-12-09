@@ -5,8 +5,9 @@
  * Registered only when the host has `registerUsageSource`; on 0.14/0.15 nothing
  * happens. It reads what Smart Session already holds: the subscriptions view (ZeroSub's
  * usage and state files plus Smart Session's own account history, cached 10 s) and the
- * recorder's history. It polls nothing and opens no credential file; Paseo caches each
- * report for five minutes on top.
+ * recorder's history. It polls nothing and opens no credential file. Paseo caches each
+ * report for `USAGE_SOURCE_CACHE_TTL_MS` on top (five minutes before Paseo 0.20.3, which
+ * ignores the field).
  *
  * The id must never be Paseo's own `claude`: a taken id throws, and the daemon then
  * stops the whole plugin.
@@ -91,6 +92,16 @@ export function forgetSourceState(): void {
   cached = null;
 }
 
+/**
+ * How long Paseo keeps a report of ours (`cacheTtlMs`, Paseo 0.20.3+, getpaseo/paseo#12346):
+ * just under the recorder's minute tick, so each tick's listing rebuilds ours. A build reads
+ * only what Smart Session already holds (ZeroSub's files, the recorder's history, the
+ * built-in report from the daemon's cache), so it costs no request upstream. What it buys:
+ * ours follows ZeroSub's readings and the numbers Paseo's own card shows within
+ * a minute, not five, and so differs from the card it stands in for less often (`usage-hide`).
+ */
+export const USAGE_SOURCE_CACHE_TTL_MS = 55_000;
+
 const InputSchema = z.object({ account: z.string().min(1), lead: z.boolean() });
 
 /** The host's `registerUsageSource`, when it has one (Paseo 0.16+). */
@@ -107,6 +118,7 @@ export function contributeUsageSource(server: PluginServerContext): boolean {
       providers: ["claude"],
       icon: "assets/icon.svg",
       input: InputSchema,
+      cacheTtlMs: USAGE_SOURCE_CACHE_TTL_MS,
       discover: async (scope: UsageScopeIn) => discoverAccounts(await sourceState(), scope),
       fetch: async (input: z.infer<typeof InputSchema>) => {
         const state = await sourceState();
