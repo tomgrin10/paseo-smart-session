@@ -2,6 +2,15 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.4 (2026-12-11)
+
+Smart Session does far less work in the background, so it uses much less CPU on a busy machine.
+
+### Improved
+
+- Usage history is parsed once and after that only the new lines are read, instead of weeks of history every few seconds.
+- Pause at the limit no longer rebuilds the usage view on every check, and no longer rewrites its saved state when nothing changed.
+
 ## 3.9.3 (2026-12-09)
 
 A session that stops on an API rate limit while your plan still has room now continues by itself, and on Paseo 0.20.3 the usage card keeps closer pace with Paseo's own.
