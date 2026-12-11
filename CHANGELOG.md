@@ -2,6 +2,14 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.5 (2026-12-11)
+
+Smart Session asks Claude for your usage less often and backs off after a refusal, so far fewer of those requests are refused.
+
+### Improved
+
+- Smart Session asks Claude for usage every 5 minutes instead of every 3, and each refusal in a row doubles the wait, up to 15 minutes. When Claude says how long to wait, it waits that long, up to the same 15 minutes.
+
 ## 3.9.4 (2026-12-11)
 
 Smart Session does far less work in the background, so it uses much less CPU on a busy machine.
