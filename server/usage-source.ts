@@ -65,17 +65,32 @@ async function recordedLogin(now: number): Promise<SourceState["recorded"]> {
 
 let cached: { at: number; state: SourceState } | null = null;
 
+type Extras = ReturnType<typeof parseExtras>;
+let extrasCached: { at: number; home: string; extras: Extras } | null = null;
+
+/**
+ * Each ZeroSub account's email hash, plan and window labels, from ZeroSub's own files,
+ * read at most every ten seconds. Empty without ZeroSub. Shared: copy before changing.
+ */
+export async function zerosubExtras(now = Date.now()): Promise<Extras> {
+  const home = paseoHome();
+  if (extrasCached && extrasCached.home === home && now - extrasCached.at < CACHE_MS) return extrasCached.extras;
+  const id = await zerosubInstallId(home).catch(() => null);
+  const dir = join(home, "zerosub");
+  const [state, usage] = id === null ? [undefined, undefined] : await Promise.all([readJson(join(dir, "state.json")), readJson(join(dir, "usage.json"))]);
+  const extras = parseExtras(state, usage, sha256);
+  extrasCached = { at: now, home, extras };
+  return extras;
+}
+
 /** Everything the source answers from, read at most every ten seconds. */
 export async function sourceState(now = Date.now()): Promise<SourceState> {
   if (cached && now - cached.at < CACHE_MS) return cached.state;
   const [view, recorded] = await Promise.all([subscriptionsView(now), recordedLogin(now).catch(() => null)]);
   let zerosub: SourceState["zerosub"] = null;
   if (view.zerosub) {
-    const home = paseoHome();
-    const id = await zerosubInstallId(home).catch(() => null);
-    const dir = join(home, "zerosub");
-    const [state, usage] = id === null ? [undefined, undefined] : await Promise.all([readJson(join(dir, "state.json")), readJson(join(dir, "usage.json"))]);
-    const parsed = parseExtras(state, usage, sha256);
+    const shared = await zerosubExtras(now);
+    const parsed = { ...shared, extras: { ...shared.extras } };
     // The CLI login's extra usage comes from the recorder, which reads its usage response.
     const main = view.accounts.find((a) => a.family === "claude" && a.kind === "main");
     if (main && recorded?.extraUsage != null && parsed.extras[main.id]?.extraUsage == null) {
@@ -90,6 +105,7 @@ export async function sourceState(now = Date.now()): Promise<SourceState> {
 
 export function forgetSourceState(): void {
   cached = null;
+  extrasCached = null;
 }
 
 /**

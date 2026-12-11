@@ -1,0 +1,1 @@
+- Smart Session uses much less CPU while it runs: usage history is parsed once and then only new lines are read, and Pause at the limit no longer rewrites its saved state when nothing changed.
