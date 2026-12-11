@@ -1,0 +1,1 @@
+- Smart Session asks Claude for usage every 5 minutes instead of every 3, and waits longer after a rate limit, so far fewer usage requests are refused.

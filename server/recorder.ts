@@ -36,6 +36,7 @@ import {
 } from "./store.ts";
 import { forgetAccounts, recordAccounts } from "./subscriptions.ts";
 import { fetchUpstreamUsage } from "./upstream.ts";
+import { nextUpstreamDelayMs, UPSTREAM_BASE_MS } from "./upstream-pace.ts";
 import {
   acceptReading,
   asCliReading,
@@ -50,16 +51,10 @@ import {
 const TICK_MS = 60_000;
 
 /**
- * How often to ask Anthropic directly.
- *
- * Paseo's reading is free but bounded at five minutes old, and there is no way to
- * force it to refresh — `forceRefresh` exists in the daemon but is not in the wire
- * schema, so a client cannot ask for it. Fetching upstream ourselves is what makes
- * the history actually true rather than approximately true. Three minutes keeps the
- * worst-case error under half of Paseo's, without asking more often than a Claude
- * Code session would on its own.
+ * How often to ask Anthropic directly: server/upstream-pace.ts. Paseo's own reading
+ * can be fifteen minutes old (0.20.3+) and a client cannot force it to refresh;
+ * fetching upstream ourselves keeps the history finer than that.
  */
-const UPSTREAM_TICK_MS = 3 * 60_000;
 
 /**
  * How stale things must get before Claude Code's on-disk cache is worth reading.
@@ -154,6 +149,7 @@ async function pollClaudeJson(): Promise<void> {
 const lastContext = new Map<string, number>();
 
 let lastUpstreamMs = 0;
+let upstreamDelayMs = UPSTREAM_BASE_MS;
 let lastSpendScanMs = 0;
 let authWarned = false;
 
@@ -175,13 +171,14 @@ async function pollSpend(): Promise<void> {
  *
  * Failure here is not an error worth stopping for: the daemon poll still runs, and
  * an expired credential is something only the user can fix, so it is said once
- * rather than every three minutes.
+ * rather than on every poll.
  */
 async function pollUpstream(): Promise<void> {
-  if (Date.now() - lastUpstreamMs < UPSTREAM_TICK_MS) return;
+  if (Date.now() - lastUpstreamMs < upstreamDelayMs) return;
   lastUpstreamMs = Date.now();
 
   const result = await fetchUpstreamUsage();
+  upstreamDelayMs = nextUpstreamDelayMs(result, upstreamDelayMs);
   if (result.kind === "needs-auth") {
     if (!authWarned) {
       authWarned = true;
