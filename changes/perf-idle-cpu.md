@@ -1,0 +1,1 @@
+- Smart Session uses far less CPU while it runs: usage history is read from disk once and then only the new lines, the subscriptions view is built several times faster, and Pause at the limit no longer rewrites its saved state when nothing changed.

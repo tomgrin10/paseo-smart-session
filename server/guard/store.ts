@@ -35,9 +35,30 @@ export class Store {
   private note(pauses: readonly Pause[]) {
     if (this.observe) this.seen = pauses.map(p => ({ id: p.id, settledAt: p.settledAt }));
   }
+  /**
+   * state.json as last read or written here, and the inode, size and mtime it had then.
+   * The guard reads it many times a pass and saved it twice each pass whether or not
+   * anything changed (2026-12: ~250 KB parsed nine times and fsynced twice every 15 s).
+   * A file that still matches is not parsed again, and the same text is not written again.
+   */
+  private last: { ino: number; size: number; mtimeMs: number; text: string; state: State | null } | null = null;
+  private matches(info: { ino: number; size: number; mtimeMs: number }): boolean {
+    return this.last !== null && this.last.ino === info.ino && this.last.size === info.size && this.last.mtimeMs === info.mtimeMs;
+  }
   async read(): Promise<State> {
     try {
-      const state = StateSchema.parse(JSON.parse(await readFile(join(this.directory, "state.json"), "utf8")));
+      const handle = await open(join(this.directory, "state.json"), "r");
+      let last: NonNullable<Store["last"]>;
+      try {
+        // One open file: its stat and its text describe the same inode, even mid-rename.
+        const info = await handle.stat();
+        if (this.matches(info)) last = this.last!;
+        else last = { ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, text: await handle.readFile("utf8"), state: null };
+      } finally { await handle.close(); }
+      last.state ??= StateSchema.parse(JSON.parse(last.text));
+      this.last = last;
+      // Callers change the state they read: each gets its own copy.
+      const state = structuredClone(last.state);
       this.note(state.pauses);
       return state;
     } catch (error) {
@@ -50,25 +71,36 @@ export class Store {
     // Keep pending work and a bounded history; never write transcripts or prompts.
     const pending = parsed.pauses.filter(p => p.settledAt === null);
     const history = parsed.pauses.filter(p => p.settledAt !== null).slice(-200);
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = join(this.directory, `state-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
+    const text = JSON.stringify({ ...parsed, pauses: [...history, ...pending] }, null, 2);
+    const path = join(this.directory, "state.json");
+    // Already on disk, byte for byte, and untouched since: nothing to write.
+    const unchanged = this.last?.text === text && this.matches(await stat(path).catch(() => ({ ino: -1, size: -1, mtimeMs: -1 })));
+    const notify = () => {
+      if (!this.observe) return;
+      const previous = this.seen;
+      this.note(parsed.pauses);
+      try { this.observe(previous, parsed.pauses); } catch { /* the log never fails a save */ }
+    };
+    if (unchanged) notify();
+    else {
+      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+      const temporary = join(this.directory, `state-${randomUUID()}.tmp`);
       try {
-        await file.writeFile(JSON.stringify({ ...parsed, pauses: [...history, ...pending] }, null, 2));
-        await file.sync(); // Confirmed schedules must reach disk before signals.
-      } finally { await file.close(); }
-      await rename(temporary, join(this.directory, "state.json"));
-      if (this.observe) {
-        const previous = this.seen;
-        this.note(parsed.pauses);
-        try { this.observe(previous, parsed.pauses); } catch { /* the log never fails a save */ }
-      }
-      if (process.platform === "linux") {
-        const directory = await open(this.directory, "r");
-        try { await directory.sync(); } finally { await directory.close(); }
-      }
-    } finally { await unlink(temporary).catch(() => undefined); }
+        const file = await open(temporary, "wx", 0o600);
+        try {
+          await file.writeFile(text);
+          await file.sync(); // Confirmed schedules must reach disk before signals.
+        } finally { await file.close(); }
+        await rename(temporary, path);
+        const info = await stat(path).catch(() => null);
+        this.last = info === null ? null : { ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, text, state: null };
+        notify();
+        if (process.platform === "linux") {
+          const directory = await open(this.directory, "r");
+          try { await directory.sync(); } finally { await directory.close(); }
+        }
+      } finally { await unlink(temporary).catch(() => undefined); }
+    }
   }
   /** One governor per host, including installs under a second plugin ID. */
   async lock(): Promise<() => Promise<void>> {

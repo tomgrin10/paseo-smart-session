@@ -8,7 +8,7 @@
  */
 
 import { existsSync, readdirSync, renameSync, rmdirSync } from "node:fs";
-import { appendFile, mkdir, readFile, readdir } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -145,9 +145,116 @@ export async function appendAccountLog(kind: AccountLogKind, row: { readonly at:
  */
 export async function readAccountLog<T extends { at: string }>(kind: AccountLogKind, options: { sinceMs?: number } = {}): Promise<T[]> {
   const since = options.sinceMs ?? null;
-  const rows = await readLog<T>(kind, since);
-  return rows.filter((row) => typeof row === "object" && row !== null && typeof row.at === "string" && Number.isFinite(Date.parse(row.at))
-    && (since === null || Date.parse(row.at) >= since));
+  const { rows, times } = await readLogTimed<T>(kind, since);
+  return rows.filter((row, i) => typeof row === "object" && row !== null && typeof row.at === "string" && Number.isFinite(times[i])
+    && (since === null || times[i]! >= since));
+}
+
+/**
+ * A month file as last parsed, so a read costs only the lines appended since.
+ *
+ * Every view reads two weeks or more of history, and several clients poll them: parsing
+ * the whole month on each read was most of the plugin's idle CPU (2026-12: ~20 MB of
+ * JSON every ten seconds). The files are append-only, so a file whose inode is the same
+ * and that has only grown is read from where the last read stopped. Anything else (a new
+ * inode, a shrink, the same size with a new mtime) is read whole again.
+ */
+interface ParsedFile {
+  readonly ino: number;
+  /** Bytes up to and including the last newline already parsed. */
+  offset: number;
+  /** mtime when `offset` was the file's size; a change at the same size means a rewrite. */
+  mtimeMs: number;
+  /** When a read last used it; idle files are dropped (`forgetIdleFiles`). */
+  usedAt: number;
+  readonly rows: unknown[];
+  /** `Date.parse(row.at)` for each row, parsed once. */
+  readonly times: number[];
+  skipped: number;
+}
+
+const parsedFiles = new Map<string, ParsedFile>();
+/** One refresh per file at a time, so two readers never append the same tail twice. */
+const refreshing = new Map<string, Promise<ParsedFile>>();
+
+function rowTime(row: unknown): number {
+  return typeof row === "object" && row !== null ? Date.parse((row as { at?: unknown }).at as string) : Number.NaN;
+}
+
+function parseLines(text: string, into: ParsedFile): void {
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    try {
+      const row = JSON.parse(line) as unknown;
+      into.rows.push(row);
+      into.times.push(rowTime(row));
+    } catch {
+      into.skipped += 1;
+    }
+  }
+}
+
+/**
+ * The file's complete lines, parsed, and its unterminated last line, if any. That line is
+ * a write in progress or a crash mid-append: it is parsed on every read (as before) but never
+ * kept, so the rest of it is picked up once it lands.
+ */
+async function refreshFile(path: string): Promise<{ file: ParsedFile; tail: string }> {
+  let tail = "";
+  const update = async (): Promise<ParsedFile> => {
+    const handle = await open(path, "r");
+    try {
+      const info = await handle.stat();
+      let file = parsedFiles.get(path);
+      const appendedOnly = file !== undefined && file.ino === info.ino && info.size >= file.offset
+        && (info.size > file.offset || info.mtimeMs === file.mtimeMs);
+      if (file === undefined || !appendedOnly) {
+        file = { ino: info.ino, offset: 0, mtimeMs: info.mtimeMs, usedAt: 0, rows: [], times: [], skipped: 0 };
+        parsedFiles.set(path, file);
+      }
+      const length = info.size - file.offset;
+      if (length > 0) {
+        const buffer = Buffer.allocUnsafe(length);
+        let read = 0;
+        while (read < length) {
+          const { bytesRead } = await handle.read(buffer, read, length - read, file.offset + read);
+          if (bytesRead === 0) break;
+          read += bytesRead;
+        }
+        const chunk = buffer.subarray(0, read);
+        // A newline byte never sits inside a multi-byte character, so this cut is safe.
+        const cut = chunk.lastIndexOf(0x0a) + 1;
+        if (cut > 0) {
+          parseLines(chunk.toString("utf8", 0, cut), file);
+          file.offset += cut;
+        }
+        tail = chunk.toString("utf8", cut);
+      }
+      file.mtimeMs = info.mtimeMs;
+      file.usedAt = Date.now();
+      return file;
+    } catch (error) {
+      parsedFiles.delete(path);
+      throw error;
+    } finally {
+      await handle.close();
+    }
+  };
+  const previous = refreshing.get(path);
+  const work = previous === undefined ? update() : previous.then(update, update);
+  refreshing.set(path, work);
+  try {
+    return { file: await work, tail };
+  } finally {
+    if (refreshing.get(path) === work) refreshing.delete(path);
+  }
+}
+
+/** Month files no read has asked for in a while (last month's, once the views have moved past it). */
+const PARSED_IDLE_MS = 15 * 60_000;
+
+function forgetIdleFiles(now: number): void {
+  for (const [path, file] of parsedFiles) if (now - file.usedAt > PARSED_IDLE_MS && !refreshing.has(path)) parsedFiles.delete(path);
 }
 
 /**
@@ -155,9 +262,9 @@ export async function readAccountLog<T extends { at: string }>(kind: AccountLogK
  *
  * A truncated last line (a crash mid-append) or a line from a future schema is
  * skipped rather than thrown on: partial history beats no history, and this is the
- * only copy.
+ * only copy. Rows are shared with the parse cache: read them, never change them.
  */
-async function readLog<T>(kind: LogKind, sinceMs: number | null): Promise<T[]> {
+async function readLogTimed<T>(kind: LogKind, sinceMs: number | null): Promise<{ rows: T[]; times: number[] }> {
   let names: string[];
   try {
     names = (await readdir(dataDir())).filter((name) => name.startsWith(`${kind}-`) && name.endsWith(".jsonl"));
@@ -165,7 +272,7 @@ async function readLog<T>(kind: LogKind, sinceMs: number | null): Promise<T[]> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       console.error("[smart-session] could not list the data directory", String(error));
     }
-    return [];
+    return { rows: [], times: [] };
   }
   names.sort();
 
@@ -178,46 +285,60 @@ async function readLog<T>(kind: LogKind, sinceMs: number | null): Promise<T[]> {
   }
 
   const rows: T[] = [];
+  const times: number[] = [];
   let skipped = 0;
   for (const name of names) {
-    let raw: string;
+    let read: Awaited<ReturnType<typeof refreshFile>>;
     try {
-      raw = await readFile(join(dataDir(), name), "utf8");
+      read = await refreshFile(join(dataDir(), name));
     } catch (error) {
       console.error(`[smart-session] could not read ${name}`, String(error));
       continue;
     }
-    for (const line of raw.split("\n")) {
-      if (line === "") continue;
+    const { file, tail } = read;
+    for (let i = 0; i < file.rows.length; i += 1) {
+      rows.push(file.rows[i] as T);
+      times.push(file.times[i]!);
+    }
+    skipped += file.skipped;
+    if (tail !== "") {
       try {
-        rows.push(JSON.parse(line) as T);
+        const row = JSON.parse(tail) as T;
+        rows.push(row);
+        times.push(rowTime(row));
       } catch {
         skipped += 1;
       }
     }
   }
   if (skipped > 0) console.error(`[smart-session] skipped ${skipped} unparseable line(s)`);
-  return rows;
+  forgetIdleFiles(Date.now());
+  return { rows, times };
+}
+
+async function readLog<T>(kind: LogKind, sinceMs: number | null): Promise<T[]> {
+  return (await readLogTimed<T>(kind, sinceMs)).rows;
+}
+
+/** A log's rows at or after `sinceMs` (all of them when null), compared by their parsed `at`. */
+async function readSince<T>(kind: LogKind, sinceMs: number | null): Promise<T[]> {
+  if (sinceMs === null) return readLog<T>(kind, null);
+  const { rows, times } = await readLogTimed<T>(kind, sinceMs);
+  return rows.filter((_, i) => times[i]! >= sinceMs);
 }
 
 export async function readUsage(options: { sinceMs?: number } = {}): Promise<UsageSample[]> {
-  const since = options.sinceMs ?? null;
-  const rows = await readLog<UsageSample>("usage", since);
-  return since === null ? rows : rows.filter((row) => Date.parse(row.at) >= since);
+  return readSince<UsageSample>("usage", options.sinceMs ?? null);
 }
 
 export async function readAccounts(options: { sinceMs?: number } = {}): Promise<AccountSample[]> {
-  const since = options.sinceMs ?? null;
-  const rows = await readLog<AccountSample>("accounts", since);
   // Defensive: a row from a future shape, or a hand-edited one, is skipped, not thrown on.
-  return rows.filter((row) => typeof row?.accountId === "string" && typeof row.at === "string" && typeof row.windows === "object" && row.windows !== null
-    && (since === null || Date.parse(row.at) >= since));
+  return (await readSince<AccountSample>("accounts", options.sinceMs ?? null))
+    .filter((row) => typeof row?.accountId === "string" && typeof row.at === "string" && typeof row.windows === "object" && row.windows !== null);
 }
 
 export async function readContext(options: { sinceMs?: number } = {}): Promise<ContextSample[]> {
-  const since = options.sinceMs ?? null;
-  const rows = await readLog<ContextSample>("context", since);
-  return since === null ? rows : rows.filter((row) => Date.parse(row.at) >= since);
+  return readSince<ContextSample>("context", options.sinceMs ?? null);
 }
 
 /**
@@ -266,5 +387,6 @@ export async function freshestUsage(): Promise<UsageSample | null> {
 /** Drops in-memory state so a reload starts clean. */
 export function clearCaches(): void {
   newestCache = null;
+  parsedFiles.clear();
   latestAccepted = null;
 }

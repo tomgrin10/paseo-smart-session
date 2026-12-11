@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 
 import { readZeroSub } from "./guard/zerosub.ts";
-import { sourceState } from "./usage-source.ts";
+import { zerosubExtras } from "./usage-source.ts";
 
 export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -15,6 +15,8 @@ export const sha256 = (value: string) => createHash("sha256").update(value).dige
 export async function cliLoginHash(accountId: string | null = null): Promise<string | null> {
   const id = accountId ?? (await readZeroSub().catch(() => null))?.accounts.find((a) => a.family === "claude" && a.kind === "main")?.id ?? null;
   if (id === null) return null;
-  const state = await sourceState().catch(() => null);
-  return state?.zerosub?.extras[id]?.emailHash ?? null;
+  // Only ZeroSub's account list is needed: building the whole usage view for one hash, on every
+  // Session Guard pass, was most of the plugin's idle CPU (2026-12).
+  const extras = await zerosubExtras().catch(() => null);
+  return extras?.extras[id]?.emailHash ?? null;
 }

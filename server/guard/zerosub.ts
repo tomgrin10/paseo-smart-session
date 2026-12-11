@@ -8,7 +8,7 @@
  * credentials are.
  */
 
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -34,10 +34,29 @@ const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
 /**
+ * The last answer read from disk, kept while `config.json` is unchanged, for a minute.
+ * Several readers ask every few seconds, and each answer reads the config and the
+ * manifest of every plugin listed before ZeroSub.
+ */
+const INSTALL_ID_TTL_MS = 60_000;
+let installIdCache: { home: string; key: string; at: number; id: string | null } | null = null;
+
+/**
  * The install id ZeroSub is enabled under, or null. The id can be anything
  * (`--id`), so the manifest and package name in its directory are checked too.
  */
 export async function zerosubInstallId(home = paseoHome(), read: ReadText = readText): Promise<string | null> {
+  if (read !== readText) return findInstallId(home, read);
+  const info = await stat(join(home, "config.json")).catch(() => null);
+  const key = info === null ? "absent" : `${info.ino}:${info.size}:${info.mtimeMs}`;
+  const now = Date.now();
+  if (installIdCache && installIdCache.home === home && installIdCache.key === key && now - installIdCache.at < INSTALL_ID_TTL_MS) return installIdCache.id;
+  const id = await findInstallId(home, read);
+  installIdCache = { home, key, at: now, id };
+  return id;
+}
+
+async function findInstallId(home: string, read: ReadText): Promise<string | null> {
   const plugins = record(record(await readJson(read, join(home, "config.json")))?.plugins);
   for (const [id, value] of Object.entries(plugins ?? {})) {
     const entry = record(value);
