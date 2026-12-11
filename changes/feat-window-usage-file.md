@@ -1,0 +1,1 @@
+- Smart Session now keeps what the main account's open 5-hour window has cost at API prices, so Follow-up's usage page can show what part of the window its own work took.

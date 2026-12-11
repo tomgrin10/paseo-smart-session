@@ -294,6 +294,8 @@ export interface AgentRow {
   readonly labels?: Readonly<Record<string, string>>;
   readonly lastUserMessageAt?: string | null;
   readonly archivedAt?: string | null;
+  /** When the agent was created (ISO); absent from older fakes. */
+  readonly createdAt?: string | null;
 }
 
 /**
@@ -316,6 +318,7 @@ export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
         labels?: Record<string, string>;
         lastUserMessageAt?: string | null;
         archivedAt?: string | null;
+        createdAt?: string | null;
         lastUsage?: {
           contextWindowUsedTokens?: number;
           contextWindowMaxTokens?: number;
@@ -343,6 +346,7 @@ export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
       labels: agent.labels ?? {},
       lastUserMessageAt: agent.lastUserMessageAt ?? null,
       archivedAt: agent.archivedAt ?? null,
+      createdAt: agent.createdAt ?? null,
     });
   }
   return rows;

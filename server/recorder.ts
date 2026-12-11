@@ -18,7 +18,9 @@ import { scanSpend } from "./backfill.ts";
 import { listReports } from "./builtin-usage.ts";
 
 import { forgetAccountUse, logAccountUse } from "./account-log.ts";
-import { readAgents, readProviderUsage, withDaemon } from "./daemon.ts";
+import { readAgents, readProviderUsage, withDaemon, type AgentRow } from "./daemon.ts";
+import { forgetWindowUsage, updateWindowUsage } from "./window-usage.ts";
+import { placementKey } from "../shared/account-log.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { onUsageListing } from "./usage-source.ts";
 import { cliLoginHash as cliHashOf, sha256 } from "./cli-login.ts";
@@ -213,6 +215,21 @@ async function pollAccounts(snapshot: ZeroSubSnapshot | null): Promise<void> {
 /** The CLI login's email hash, to find its report among every login's. */
 const cliLoginHash = () => cliHashOf(cliAccountId);
 
+/**
+ * What the main account's open 5-hour window has cost at API prices (`window-usage.json`), from
+ * this minute's listing and the newest reading: no read or call of its own.
+ */
+async function noteWindowUsage(snapshot: ZeroSubSnapshot | null, agents: readonly AgentRow[]): Promise<void> {
+  const account = snapshot === null ? "claude-cli" : cliAccountId;
+  if (account === null) return; // ZeroSub without a main Claude account: no window to count against.
+  const five = (await newestUsage())?.windows.five_hour;
+  await updateWindowUsage({
+    account,
+    reading: five === undefined ? null : { pct: five.pct, resetsAt: five.resetsAt },
+    agents: agents.map((agent) => ({ id: agent.id, costUsd: agent.costUsd, account: placementKey(snapshot, agent), createdAt: agent.createdAt ?? null })),
+  });
+}
+
 async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
   await withDaemon(async (client) => {
     const at = new Date().toISOString();
@@ -227,6 +244,7 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
 
     const agents = await readAgents(client);
     await logAccountUse(snapshot, agents).catch((error) => console.error("[smart-session] could not log account use", String(error)));
+    await noteWindowUsage(snapshot, agents).catch((error) => console.error("[smart-session] could not update the window's cost", String(error)));
     for (const agent of agents) {
       if (agent.usedTokens === null || agent.maxTokens === null) continue;
       if (lastContext.get(agent.id) === agent.usedTokens) continue;
@@ -295,6 +313,7 @@ function startRecorder(): void {
     clearCaches();
     forgetAccounts();
     forgetAccountUse();
+    forgetWindowUsage();
     cliAccountId = null;
   });
 }
