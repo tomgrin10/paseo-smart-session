@@ -3,7 +3,7 @@
   "type": "module",
   "version": "3.9.5",
   "license": "MIT",
-  "description": "Records Claude plan-usage history and lets a Paseo agent manage its own context.",
+  "description": "See when your Claude plan runs out, and let Paseo agents checkpoint and compact themselves.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tomgrin10/paseo-smart-session.git"
