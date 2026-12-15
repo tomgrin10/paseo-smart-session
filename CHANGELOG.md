@@ -2,6 +2,14 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.9.6 (2026-12-15)
+
+Smart Session's icon is refreshed to match the rest of the plugin family.
+
+### Improved
+
+- Smart Session has a new icon, drawn to match the other plugins.
+
 ## 3.9.5 (2026-12-11)
 
 Smart Session asks Claude for your usage less often and backs off after a refusal, so far fewer of those requests are refused.
