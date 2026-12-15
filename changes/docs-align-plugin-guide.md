@@ -1,0 +1,1 @@
+- Smart Session has a new icon, drawn to match the other plugins.
