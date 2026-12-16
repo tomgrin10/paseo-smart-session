@@ -681,6 +681,20 @@
   started turns that were stopped and never mentioned; agents sat idle mid-task until noticed by hand. Opting out,
   Release and Dismiss still send nothing (the person continues it). Tests: "hold-ends-accounted" in
   `guard-zerosub-limits.test.ts` and `guard-engine.test.ts`.
+- **Invariant (`a-guard-hold-always-hands-back`): a hold that stopped a turn ends in one continuation, a ZeroSub move
+  the guard didn't ask for included, or the stop is shown in Follow-up's Needs you.** Paseo lists a session ZeroSub
+  reopens on another account as closed for a moment. Within `MOVING_CLOSED_MS` of the guard's own ask that was already
+  a move; otherwise it read as a person's close and the hold ended with nothing sent. Now a closed session ZeroSub moved
+  since the pause (`movedSince`) keeps a mid-task hold for up to `MOVED_REOPEN_MS` (10 min) and gets the moved
+  continuation once it is idle there (`ready`, `MOVED_LEAD`, stopped jobs and held messages named), through the same
+  one send. One that stays closed is never opened by the guard: it ends `closed-after-move`. A mid-task hold that ends
+  with nothing sent for a reason no person chose (`UNATTENDED`: `closed-after-move`, `released-outside`) is marked
+  `unattended` and goes to Needs you ("Session stopped mid-task", `guardAttentionItems`) until the session runs again,
+  gets a message, is archived, or `UNATTENDED_SHOWN_MS` (24 h) passes. A person's choice, an idle hold, a person's close
+  with no move and ZeroSub continuing it never count. `handBackAfterMove` (default on) turns both off. Root cause
+  (2026-12-16): ZeroSub's own mover, and moves landing later than five minutes after the ask, ended mid-task holds as
+  `closed` and the agents sat idle until someone noticed. Tests: "a-guard-hold-always-hands-back" in
+  `guard-zerosub-limits.test.ts`.
 - **Invariant (`hold-says-why`): a hold says what holds it and until when, never a silent idle.** `heldLine`
   (`shared/guard/presentation.ts`): "Held until <time>, account at its weekly limit", then "its background jobs keep
   running" and "another account has room: Move now moves it there", on the page row, the workspace row badge's full

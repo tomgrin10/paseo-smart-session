@@ -33,6 +33,20 @@ const protectionWord = (override: boolean | undefined) => (override === undefine
 /** Shown while a session is held in the foreground because its provider process couldn't be confirmed as its own. */
 /** Paseo's idle runtime collector unloads a session after this long without activity (fixed in 0.18). */
 const IDLE_RUNTIME_COLLECT_MS = 60 * 60_000;
+/**
+ * `a-guard-hold-always-hands-back`: how long a held session ZeroSub moved may show closed while it reopens on the new
+ * account. Past it the session stays closed (a person closed it, or the reopen failed) and the hold ends as a stop
+ * Needs you shows; the guard never opens a closed session itself.
+ */
+export const MOVED_REOPEN_MS = 10 * 60_000;
+/** How long an unattended stop stays in Needs you when nothing else clears it (`unattended`). */
+export const UNATTENDED_SHOWN_MS = 24 * 60 * 60_000;
+/**
+ * Hold endings no person chose that leave a stopped turn with nothing sent (`unattended`): a moved session that never
+ * reopened, and workers that exited outside the guard. A person's choice, an archive, a person's message, ZeroSub
+ * continuing it, or an idle hold never count.
+ */
+const UNATTENDED = new Set(["closed-after-move", "released-outside"]);
 const FALLBACK_ERROR = process.platform === "linux"
   ? "Native worker protection could not confirm ownership of a provider process, so that session is held in the foreground (its native subagents are not frozen)."
   : "Native worker protection requires Linux, so sessions are held in the foreground. Turn it off to stop this notice.";
@@ -51,6 +65,10 @@ export class Engine {
    * session to move it, so a session that shows closed meanwhile is not a person closing it.
    */
   private moving = new Map<string, number>();
+  /** Held sessions ZeroSub moved that show closed while it reopens them, and since when (`MOVED_REOPEN_MS`). */
+  private reopening = new Map<string, number>();
+  /** `handBackAfterMove` from the last pass, for `cancel`. */
+  private handBack = true;
   /**
    * Pauses a person chose Resume now on while ZeroSub could move the session to an account
    * with room, and since when: it moves there first and continues there; if ZeroSub hasn't
@@ -622,7 +640,10 @@ export class Engine {
       delete pause.suspension;
     }
     pause.phase = "cancelled"; pause.note = note; pause.settledAt = new Date(this.now()).toISOString();
-    this.settle(pause, "skipped", pause.idle && !pause.heldMessages ? "nothing-running" : why);
+    const stoppedWork = !(pause.idle && !pause.heldMessages);
+    this.settle(pause, "skipped", stoppedWork ? why : "nothing-running");
+    // `a-guard-hold-always-hands-back`: a stopped turn left with nothing sent, by no one's choice, goes to Needs you.
+    if (this.handBack && stoppedWork && UNATTENDED.has(why) && !pause.demo) pause.unattended = true;
     this.trace(`cancel ${pause.agentId} pause ${short(pause.id)} (${pause.followUp!.reason}): ${note}`);
   }
   /** A normally completed turn racing cancel must never become a continuation. */
@@ -667,6 +688,7 @@ export class Engine {
   private async flush() {
     const policy = await this.policy();
     if (this.stopped) return;
+    this.handBack = policy.handBackAfterMove;
     const state = await this.store.read();
     // Also backfill confirmed pauses created before timeline support was installed.
     if (this.publish) await this.save(state);
@@ -761,6 +783,14 @@ export class Engine {
           pause.wasQuotaFailure = true; pause.phase = "waiting"; pause.settledAt = null; delete pause.followUp; changed = true;
         }
       }
+      for (const pause of state.pauses.filter(p => p.unattended)) {
+        // An unattended stop leaves Needs you once its session runs again (a person or another agent picked it up),
+        // is archived or gone, after `UNATTENDED_SHOWN_MS`, or with the setting off.
+        const agent = byId.get(pause.agentId);
+        if (!policy.handBackAfterMove || !agent || agent.archivedAt || agent.status === "running" ||
+          (agent.lastUserMessageAt ?? null) !== pause.lastUserMessageAt ||
+          this.now() - (timestamp(pause.settledAt) ?? 0) > UNATTENDED_SHOWN_MS) { delete pause.unattended; changed = true; }
+      }
       for (const pause of state.pauses.filter(isPending)) {
         // Ambiguous manual sends remain for inspection, never a blind retry.
         if (pause.manualResume && pause.phase === "attention") continue;
@@ -791,6 +821,18 @@ export class Engine {
         // A person's message joins a waiting hold rather than ending it (below). Anything
         // not yet confirmed as waiting still gives way to it, and the next pass holds anew.
         if (agent && movingClosed(pause, agent)) continue;
+        if (agent && policy.handBackAfterMove && !pause.closedOnRestart && agent.status === "closed" && !agent.archivedAt &&
+          !(pause.idle && !pause.heldMessages) && !!accounts && accounts.movedSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!)) {
+          // `a-guard-hold-always-hands-back`: ZeroSub reopened it on an account with room (its own mover, or a move that
+          // landed after `MOVING_CLOSED_MS`), and Paseo lists it closed meanwhile. Not a person's close: the hold waits
+          // for it to be idle there and sends the moved continuation (`ready`, moved). One that stays closed is a stop.
+          const since = this.reopening.get(pause.id) ?? this.now();
+          if (!this.reopening.has(pause.id)) { this.reopening.set(pause.id, since); this.trace(`reopening ${pause.agentId} pause ${short(pause.id)}: moved, waiting for it to reopen`); }
+          if (this.now() - since < MOVED_REOPEN_MS) continue;
+          this.reopening.delete(pause.id);
+          await this.cancel(pause, "ZeroSub moved this session, but it stayed closed, so Session Guard couldn't continue it.", "closed-after-move"); changed = true; continue;
+        }
+        this.reopening.delete(pause.id);
         if (!agent || (agent.status === "closed" && !pause.closedOnRestart) || agent.archivedAt || agent.provider !== pause.provider ||
           (pause.phase !== "waiting" && messageArrived(pause, agent)) ||
           !protects(policy, state.overrides, pause.agentId) ||
