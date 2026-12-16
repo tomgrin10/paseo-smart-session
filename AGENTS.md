@@ -504,6 +504,22 @@
   feature, not only Smart Compact. A refresh with no prompt fires no hook at all; that gap is closed only by not
   reopening busy agents (reload-gate's `background-busy` check, ZeroSub). 2026-11-11: a render job died in a ZeroSub
   refresh and its agent sat idle 25 minutes (`killed-jobs.test.ts`).
+- **Invariant (`every-background-job-reports-its-outcome`): every background job that ends reaches its agent, as its
+  own task notification or as one short message, and an agent that already got its result is never woken.** Claude
+  Code reports a job's end with a task notification that starts a turn; Claude's own background timeout, a restart or
+  move that kills the job, or a kill from outside sends none, and the agent waits idle for a result that never comes.
+  `server/silent-jobs.ts` (rules in `shared/silent-jobs.ts`) is fed by the recorder's minute listing (Paseo's
+  `backgroundWork.count`, read into `AgentRow.backgroundCount`): no subscription, no timer, no per-agent read while
+  nothing ends, memory only for the agents listed now. When an agent's count drops and it has then been idle
+  `SILENT_IDLE_MS` (60 s), its timeline tail is read once (`SILENT_TAIL`) and the ends since the reading before the
+  drop are matched against `task_notification` calls and the agent's own stop calls; what nothing accounts for gets
+  one message (`silentJobsText`), never retried. A notification that arrived counts as delivered whatever happened to
+  its turn: Session Guard's continuation names one it stopped (`hold-ends-accounted`), so nothing here repeats it. Never
+  into a held session (its drop waits for the hold to end), a closed or archived one, Codex (no notifications), or a
+  publish helper; a drop not checked within `SILENT_LOOK_BACK_MS` (2 h) is forgotten. This send is its own, neither
+  Smart Compact's `sendToAgent` nor a Session Guard message. `wakeOnSilentJobs` (default on) turns it off. Root cause
+  (2026-12): about 5% of background jobs ended with no notification and their agents sat idle, up to many hours.
+  Tests: `silent-jobs.test.ts` (a Layer A replay of that shape, plus the "job ended inside a hold" case).
 - `settings.enabled` is the master switch; `showPill` and `autoEnrol` qualify it and mean nothing
   while it is off. There is no third pill state — a session is enrolled or it is not. With Smart
   Compact off the pill is drawn only while Pause at the limit runs here (muted ring, no tick).
