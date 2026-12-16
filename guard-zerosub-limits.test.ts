@@ -379,13 +379,14 @@ test("an interrupt racing the CLI's notice keeps its one pause instead of releas
   await f.engine.tick(); await f.engine.tick();
   const pauses = await f.pauses();
   assert.deepEqual(pauses.map(p => [p.phase, p.wasQuotaFailure]), [["waiting", true]], "one pause, still waiting");
-  // A turn that completed with the work done needs no continuation, but stays held.
+  // `hold-ends-accounted`: a turn the guard interrupted that reports completed stays held and is still owed
+  // its continuation; Paseo reports an interrupted turn as completed too, so completed is not "work done".
   const g = await fixture(t);
   g.zs.sessions.x = "claude-a";
   bothFull(g.zs);
   await g.engine.tick();
   await g.engine.turnEnded("x", "t1", "completed");
-  assert.deepEqual((await g.pauses()).map(p => [p.phase, p.idle]), [["waiting", true]]);
+  assert.deepEqual((await g.pauses()).map(p => [p.phase, p.idle]), [["waiting", undefined]]);
 });
 
 // --------------------------------------------------------------------------- frozen sessions
@@ -1404,4 +1405,100 @@ test("hold-says-why: the line names the limit and what is still running", () => 
   assert.equal(heldLine(base, (at) => at), `Held until ${iso(T0 + HOUR)}, account at its session limit`);
   assert.equal(heldLine({ ...base, limitWindow: "limit", jobsRun: true }, (at) => at), `Held until ${iso(T0 + HOUR)}, account at its limit · its background jobs keep running`);
   assert.equal(heldLine({ windowId: "weekly", anchorResetsAt: null }, (at) => at), "Held, account at its weekly limit");
+});
+
+/**
+ * Invariant (`hold-ends-accounted`): no hold ends without a recorded continue or a recorded reason, and every
+ * session the guard stopped mid-task gets exactly one continue. The 2026-12-16 wave, with invented ids and
+ * numbers: three sessions held at 100%; the guard thawed and interrupted the frozen turns when another account
+ * got room, and Paseo reported each interrupted turn `completed`. The guard read that as "its work finished
+ * before the interrupt", marked the holds idle, and let them go to ZeroSub's move with nothing to continue:
+ * every one sat idle with its task half done until a person or another agent noticed.
+ */
+test("hold-ends-accounted invariant: a frozen turn the guard thawed and interrupted is never taken as finished, and continues once where it moved", async t => {
+  const f = await fixture(t, { native: true });
+  f.zs.sessions.x = "claude-a";
+  bothFull(f.zs);
+  await f.engine.tick();
+  assert.deepEqual(f.native.calls.frozen, [1234]);
+  f.at(T0 + 3 * HOUR + MIN);
+  f.zs.read("claude-b", { at: f.now, fiveHour: 0, fiveResets: T0 + 8 * HOUR });
+  await f.engine.tick();
+  assert.deepEqual(f.log, ["guard:interrupt"]);
+  // Paseo reports the turn the guard just interrupted as completed.
+  await f.engine.turnEnded("x", "t1", "completed");
+  f.at(f.now + 5_000);
+  await f.engine.tick();
+  f.zs.move("x", "claude-b", f.now + 5_000);
+  f.at(f.now + 15_000);
+  await f.engine.tick();
+  f.at(f.now + 60_000);
+  await f.engine.tick();
+  const [pause] = await f.pauses();
+  assert.equal(f.continuations().length, 1, "the interrupted task gets exactly one continue");
+  assert.ok(f.sent[0]!.startsWith(MOVED_LEAD));
+  assert.ok(pause!.idle !== true, "a turn the guard cut mid-task is not finished work");
+});
+
+test("hold-ends-accounted: a notification that arrives during a hold is interrupted, then named in the one continue after the move", async t => {
+  const { f, tickAt } = await idleWithJobs(t);
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  const [pause] = await f.pauses();
+  assert.equal(pause!.idle, true);
+  // The job's completion notification starts a turn; the guard stops it at once, and Paseo says completed.
+  f.agent.backgroundWork = { count: 0 };
+  f.agent.status = "running"; f.agent.activeTurn = { turnId: "note-1" }; f.agent.lastUserMessageAt = iso(T0 + 20 * MIN);
+  await tickAt(T0 + 20 * MIN);
+  assert.deepEqual(f.log, ["guard:interrupt"]);
+  await f.engine.turnEnded("x", "note-1", "completed");
+  f.zs.move("x", "claude-b", T0 + 31 * MIN);
+  await tickAt(T0 + 32 * MIN);
+  await tickAt(T0 + 33 * MIN);
+  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "the notification is not lost");
+  assert.match(f.sent[0]!, /1 message reached this session while it was held/);
+});
+
+test("hold-ends-accounted: an idle hold let go to ZeroSub's move sends nothing and records why", async t => {
+  const { f, tickAt } = await idleWithJobs(t);
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  f.agent.backgroundWork = { count: 0 };
+  f.zs.move("x", "claude-b", T0 + 2 * HOUR + 20_000);
+  await tickAt(T0 + 2 * HOUR + 30_000);
+  await tickAt(T0 + 2 * HOUR + 90_000);
+  const [ended] = await f.pauses();
+  assert.deepEqual(f.continuations(), [], "nothing was running, so nothing is woken");
+  assert.equal(ended!.followUp?.outcome, "skipped");
+  assert.equal(ended!.followUp?.reason, "nothing-running");
+});
+
+test("hold-ends-accounted: a background job's end notification during a hold is replayed in the continuation", async t => {
+  // The 2026-12-16 render case, with invented ids: a working turn with a background job running is held at the
+  // limit; the job ends during the hold and its notification starts a turn, which the guard stops at once. The
+  // continuation after the move must say a message arrived, or the agent goes back to waiting for a job that ended.
+  const f = await fixture(t, { native: true });
+  f.zs.sessions.x = "claude-a";
+  bothFull(f.zs);
+  f.agent.backgroundWork = { count: 1, runningCount: 1 };
+  await f.engine.tick();
+  const [pause] = await f.pauses();
+  assert.equal(pause!.idle, undefined);
+  assert.equal(pause!.suspension, undefined, "its job keeps running: held in the foreground");
+  assert.deepEqual(f.log, ["guard:interrupt"]);
+  f.at(T0 + 20 * MIN);
+  f.agent.backgroundWork = { count: 0 };
+  f.agent.status = "running"; f.agent.activeTurn = { turnId: "job-end" }; f.agent.lastUserMessageAt = iso(T0 + 20 * MIN);
+  await f.engine.tick();
+  assert.deepEqual(f.log, ["guard:interrupt", "guard:interrupt"], "the notification's turn doesn't run on the full account");
+  await f.engine.turnEnded("x", "job-end", "completed");
+  f.at(T0 + 3 * HOUR + MIN);
+  f.zs.read("claude-b", { at: f.now, fiveHour: 0, fiveResets: T0 + 8 * HOUR });
+  await f.engine.tick();
+  f.zs.move("x", "claude-b", f.now + 5_000);
+  f.at(f.now + 15_000);
+  await f.engine.tick();
+  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.match(f.sent[0]!, /1 message reached this session while it was held; Session Guard stopped the turn it started, so read it above and act on it now\./);
+  assert.equal((await f.pauses())[0]!.heldMessages, 1);
 });

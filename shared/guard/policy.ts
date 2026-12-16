@@ -133,6 +133,18 @@ export const PauseSchema = z.object({
   moveWait: MoveWaitSchema.optional(),
   /** The background work the guard stopped to move it; its continuation names each one. */
   stoppedJobs: z.array(BackgroundJobSchema).optional(),
+  /** Turns that messages or notifications started during the hold, which the guard stopped; the continue names them. */
+  heldMessages: z.number().int().nonnegative().optional(),
+  /**
+   * Invariant (`hold-ends-accounted`): what followed the hold's end: `sent` (the continuation or Resume now's
+   * message), `continued` (the session went on by itself: a thawed turn, a running one), `unconfirmed` (a send that
+   * may or may not have arrived; never retried) or `skipped` with the reason. Unknown to the standalone plugin.
+   */
+  followUp: z.object({
+    outcome: z.enum(["sent", "continued", "unconfirmed", "skipped"]),
+    reason: z.string(),
+    at: z.string(),
+  }).optional(),
   notifications: z.array(NotificationSchema).optional(),
   suspension: z.object({
     rootPid: z.number().int().positive(),

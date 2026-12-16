@@ -611,6 +611,21 @@
   a finished job starts on the full account is interrupted and continues where it moved. Decision: hold the next turn
   rather than move at once, because a move needs a reload that ends the jobs. Tests: "idle-jobs-run" in
   `guard-zerosub-limits.test.ts`.
+- **Invariant (`hold-ends-accounted`): no hold ends without a recorded continue or a recorded reason, and a turn the
+  guard stopped is never taken as finished.** `turnEnded` never sets `idle` from a `completed` outcome: Paseo reports a
+  Claude turn the guard interrupted (a frozen turn thawed and stopped for a move, a turn a notification started during
+  the hold) as `completed` too, so it can't tell stopped work from finished work. Only a hold that started idle is idle,
+  and only an idle hold with no held message ends with nothing sent. Every turn the guard stops in a hold counts in
+  `heldMessages`, and the continuation names them (`heldMessagesLine`), so a notification's result is acted on instead
+  of lost. Every ending records `followUp` on the pause (`Engine.settle`): `sent`, `continued`, `unconfirmed`, or
+  `skipped` with the reason `cancel` is given (a person's choice: `opted-out`, `released-by-person`, `dismissed`,
+  `stopped-by-person`; a change outside the guard: `closed`, `archived`, `released-outside`, `turn-changed`;
+  `continued-elsewhere`; `nothing-running`). Root cause it fixes (2026-12-16): an account-limit wave froze running
+  turns; when another account got room the guard thawed and stopped them, Paseo reported each `completed`, the holds
+  flipped to idle and were let go to ZeroSub's move with no continuation, and notifications that arrived meanwhile
+  started turns that were stopped and never mentioned; agents sat idle mid-task until noticed by hand. Opting out,
+  Release and Dismiss still send nothing (the person continues it). Tests: "hold-ends-accounted" in
+  `guard-zerosub-limits.test.ts` and `guard-engine.test.ts`.
 - **Invariant (`hold-says-why`): a hold says what holds it and until when, never a silent idle.** `heldLine`
   (`shared/guard/presentation.ts`): "Held until <time>, account at its weekly limit", then "its background jobs keep
   running" and "another account has room: Move now moves it there", on the page row, the workspace row badge's full

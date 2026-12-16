@@ -153,10 +153,21 @@ export const MOVED_LEAD = "Your previous turn was paused at the usage limit, and
  * `MOVED_LEAD`, never "the usage window has now reset"; a custom continuation keeps its own words
  * after that line. After a reset it is the configured continuation, unchanged.
  */
-export function continuationText(policy: Pick<Policy, "continuation">, moved: boolean, stopped: readonly BackgroundJob[] = []): string {
-  if (!moved) return policy.continuation;
+export function continuationText(policy: Pick<Policy, "continuation">, moved: boolean, stopped: readonly BackgroundJob[] = [], heldMessages = 0): string {
+  const messages = heldMessages > 0 ? ` ${heldMessagesLine(heldMessages)}` : "";
+  if (!moved) return `${policy.continuation}${messages}`;
   const tail = policy.continuation === DEFAULT_CONTINUATION ? CONTINUATION_TAIL : policy.continuation;
-  return stopped.length === 0 ? `${MOVED_LEAD} ${tail}` : `${MOVED_LEAD} ${stoppedJobsLine(stopped)} ${tail}`;
+  return stopped.length === 0 ? `${MOVED_LEAD}${messages} ${tail}` : `${MOVED_LEAD} ${stoppedJobsLine(stopped)}${messages} ${tail}`;
+}
+
+/**
+ * Invariant (`hold-ends-accounted`): messages and notifications that reached a held session started turns the
+ * guard stopped at once. They stay in the conversation, and the continuation says so, so the agent acts on them
+ * instead of reading its own idle as "wait".
+ */
+export function heldMessagesLine(count: number): string {
+  const one = count === 1;
+  return `${count} ${one ? "message" : "messages"} reached this session while it was held; Session Guard stopped the turn ${one ? "it" : "each one"} started, so read ${one ? "it" : "them"} above and act on ${one ? "it" : "them"} now.`;
 }
 
 /**
