@@ -274,13 +274,25 @@
   for the composer pills, a full directory download (358 KB at 760 agents) on the same socket and daemon thread as the
   workspace being opened, while Paseo's own lists came from its cache. `check-bundles.mjs` runs the client as a 0.20+
   host and fails on any `agents.list` or `workspaces.list`; `agent-usage.test.ts` and `context-push.test.ts` pin the one-agent read, the push and that nothing polls.
+- **Invariant (`push-before-poll`): a client reading the server can push is pushed, and polled only while it can't
+  be.** The display document (`smart-session.display.feed`, from the server's settings subscription) and the guard
+  status (`smart-session.guard.status-feed`, after each governor pass and each action; `checkedAt` alone pushes
+  nothing) are served by `ValueFeed`/`serveFeed` (`server/feed.ts`: one read per change, pushed only to subscribers whose
+  last value differs, no timer). The client opens each through `openFeed` (`client/feed.ts`): while it is acknowledged
+  the 5 s poll is off; when it closes (a plugin reload restarts the worker) or the host refuses it (before 0.17.1, or an
+  older worker mid-reload) the client reads at once, polls as before and subscribes again (1 s for 15 tries, then
+  backing off to 30 s). The chat's pause card reads the bundle's one status store (`client/guard/status.ts`), never a
+  poll of its own. Root cause it fixes (2026-12-16): the sidebar row and every live pause card in view each read the
+  server every 5 s while the app was open, though both values change only on a write or a pass. `push-feeds.test.ts`
+  runs the real feeds over a fake host: a change shows with no poll RPC, also after a reload, and the fallback polls;
+  `guard-host.test.ts` ("push-before-poll") pins what the guard pushes.
 - `client/agents.ts` owns the agent directory older hosts (before 0.20) still need, because a registration per agent
   needs every agent's workspace. It must be an owned `agents.list({ subscribe: {}, signal })` observation; bare
   `agents.subscribe()` only listens locally and does not discover new agents (`RESEARCH.md` §5.1). Do not open a
   second one for a new pill: `check-bundles.mjs` asserts the observation is released exactly once.
 - `client/pill.tsx` owns Smart Session's one composer pill, `client/pill-view.ts` what it says (plain
   functions, tested in `pill.test.ts`), `client/pill-store.ts` its Smart Compact state and
-  `client/guard/status.ts` its protection state (one `smart-session.guard.status` poll per bundle). Pill state lives in
+  `client/guard/status.ts` its protection state (one `smart-session.guard.status` reading per bundle, pushed or polled: `push-before-poll`). Pill state lives in
   a module-level store because the pill, its popover, the Command Center item and the screens are
   all in the one client bundle; that is what makes a toggle redraw immediately instead of waiting out
   a poll. A registration bakes in the workspace and cannot be patched, so an agent that moves
@@ -297,7 +309,7 @@
 - Views are screens, not surfaces: `addScreen("overview")` titled **Smart Session**, which holds the
   paused sessions (`params.focus = "paused"` opens it at that list), plus `paused-sessions`, kept as
   the overview opened at that list so old links still land, and the `addSidebarHeaderItem` row
-  (trailing the session window's use, or the paused count from the status poll through
+  (trailing the session window's use, or the paused count from the status reading through
   `client/live.ts`). Settings are one screen, id `smart-compact` (the old first page's id, so links
   to it still land), titled **Settings**; ids live in `client/screens.ts`. `check-bundles.mjs` refuses
   `addSurface`, whose header shows the raw id, and a second settings screen.
@@ -634,7 +646,7 @@
   pause's `workspaceId`): one hold says when it ends ("Held · 5:58 PM", "Held · moves 5:06 PM", `HELD_LABELS` where
   there's no time), several say "2 held · <first end>", a hold in `attention` turns it `danger`. Account: with ZeroSub
   and more than one account, the open sessions' accounts by `subscriptionName` ("Main", "2 accounts"), never an email.
-  No new poll: both read the guard status poll, the subscriptions poll and the host's agents (0.20+) or the directory. Feature-detected (the
+  No new poll: both read the guard status reading, the subscriptions poll and the host's agents (0.20+) or the directory. Feature-detected (the
   method and `WorkspaceRowBadge`): on an older host nothing registers. **Invariant: a held workspace says it once.**
   On a daemon whose `server_info.version` is 0.17.1 or later (`supportsRowBadges`, read once in `WorkspaceLabels` and
   only while something is held) no held label is assigned and the labels in our own record (`labelledWorkspaces`) come

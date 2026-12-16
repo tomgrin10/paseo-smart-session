@@ -14,3 +14,15 @@ export const displayPreferences = defineSettings({
 });
 
 export const displayRpc = settingsRpc(displayPreferences.id);
+
+/**
+ * `smart-session.display.feed` (plugin subscriptions, Paseo 0.17.1+): the display document pushed from the server's
+ * settings subscription, first its current value, then every write. A plain object rather than `defineSubscription`,
+ * which a 0.14 host's `@getpaseo/plugin` lacks; an older host refuses it and the client keeps its poll
+ * (`client/feed.ts`, invariant `push-before-poll`).
+ */
+export const displayFeed = {
+  name: "smart-session.display.feed",
+  input: z.object({}),
+  event: z.object({ status: z.string(), revision: z.string().optional(), values: z.unknown().optional() }),
+} as const;
