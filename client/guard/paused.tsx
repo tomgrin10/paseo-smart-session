@@ -4,7 +4,7 @@ import { type PluginScreenProps, useRpc } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { cancelResumeRpc, dismissPauseRpc, moveNowRpc, resumeNowRpc, setProtectionRpc, statusRpc } from "../../shared/guard/contracts.ts";
 import { moveWaitLine } from "../../shared/guard/hold.ts";
-import { PAUSE_ACTIONS, governorNotice, heldUntil, heldWhere, pauseOwnerNote, pausedLead, pausedSessions, pausePresentation } from "../../shared/guard/presentation.ts";
+import { PAUSE_ACTIONS, governorNotice, heldLine, heldUntil, heldWhere, pauseOwnerNote, pausedLead, pausedSessions, pausePresentation } from "../../shared/guard/presentation.ts";
 import { timestamp, type Pause } from "../../shared/guard/policy.ts";
 import { formatDuration } from "../../shared/format.ts";
 import { formatMoment } from "../../shared/forecast.ts";
@@ -38,12 +38,18 @@ export function PausedSection({ theme, layout, host, navigation, status, shared:
     if (busy) return;
     setBusy(`${pause.agentId}:${kind}`);
     try {
+      if (kind === "move") {
+        // Move now says what happened (`move-now-says-what-happened`): its line is the toast, never a guess.
+        const result = await moveNow({ agentId: pause.agentId, pauseId: pause.id });
+        publishGuard(await read({}));
+        if (result.outcome === "held" || result.outcome === "not-held") toast.error(result.detail);
+        else toast.show(result.detail);
+        return;
+      }
       if (kind === "release") await cancel({ agentId: pause.agentId });
-      else if (kind === "move") await moveNow({ agentId: pause.agentId, pauseId: pause.id });
       else await (kind === "resume" ? resumeNow : dismiss)({ agentId: pause.agentId, pauseId: pause.id });
       publishGuard(await read({}));
-      toast.show(kind === "resume" ? "Resumed · it no longer pauses at the limit" : kind === "dismiss" ? "Released · nothing was sent"
-        : kind === "move" ? "Moved · it continues on an account with room" : "Released");
+      toast.show(kind === "resume" ? "Resumed · it no longer pauses at the limit" : kind === "dismiss" ? "Released · nothing was sent" : "Released");
     } catch (error) {
       // Move now says why it couldn't (no room, a pinned session, an older ZeroSub).
       toast.error(kind === "move" && error instanceof Error && error.message ? error.message : "Couldn't change this pause. Check the session and try again.");
@@ -79,9 +85,10 @@ export function PausedSection({ theme, layout, host, navigation, status, shared:
     // The lead says when a shared reset lands and what happens then; a row adds only what differs.
     const facts = [after, stuck ? null : heldWhere(pause), providerName(pause.provider), presentation.coverage.toLowerCase()].filter(Boolean).join(" · ");
     // Why it's still here when another account has room: its background work, and what happens about it.
-    const waits = stuck ? null : moveWaitLine(pause, now, (at) => formatMoment(at, now));
+    // `hold-says-why`: else what holds it and until when, its jobs and whether Move now has somewhere to go.
+    const waits = stuck ? null : moveWaitLine(pause, now, (at) => formatMoment(at, now)) ?? (pause.demo ? null : heldLine(pause, (at) => formatMoment(at, now)));
     const actions = owner !== null ? null : pause.phase === "waiting" ? <>
-      {pause.moveWait && pause.moveWait.why !== "unsupported" ? <Button theme={theme} small compact={compact} icon={PAUSE_ACTIONS.moveNow.icon} title={busy === `${pause.agentId}:move` ? PAUSE_ACTIONS.moveNow.busy : PAUSE_ACTIONS.moveNow.label} disabled={busy !== null}
+      {(pause.moveWait && pause.moveWait.why !== "unsupported") || (!pause.moveWait && pause.roomElsewhere) ? <Button theme={theme} small compact={compact} icon={PAUSE_ACTIONS.moveNow.icon} title={busy === `${pause.agentId}:move` ? PAUSE_ACTIONS.moveNow.busy : PAUSE_ACTIONS.moveNow.label} disabled={busy !== null}
         accessibilityHint={PAUSE_ACTIONS.moveNow.hint} onPress={() => void act(pause, "move")} /> : null}
       <Button theme={theme} small compact={compact} icon={PAUSE_ACTIONS.resume.icon} title={busy === `${pause.agentId}:resume` ? PAUSE_ACTIONS.resume.busy : PAUSE_ACTIONS.resume.label} disabled={busy !== null}
         accessibilityHint={PAUSE_ACTIONS.resume.hint} onPress={() => void act(pause, "resume")} />

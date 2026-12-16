@@ -195,7 +195,7 @@ export function toolRow(name: string, status: string, detail: unknown, error: un
       return { tool, state: running ? "running" : "done", line: running ? "Reading the accounts report…" : line, detail: clip(output, 2000) };
     }
     case "guard_move_now":
-      return { tool, state: running ? "running" : "done", line: running ? "Moving the held session…" : /^Not moved/.test(output) ? "Held session not moved" : "Moved the held session", detail: clip(output, 1500) };
+      return { tool, state: running ? "running" : "done", line: running ? "Moving the held session…" : /^Not moved|^ZeroSub reopened|^It changed|^That hold ended/.test(output) ? "Held session not moved" : /^Session Guard (isn't|hasn't)/.test(output) ? "Session not held" : /^It's moving/.test(output) ? "Moving the held session" : "Moved the held session", detail: clip(output, 1500) };
   }
 }
 

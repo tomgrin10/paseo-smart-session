@@ -279,13 +279,15 @@ export function agentTools(context) {
         const agentId = typeof args?.agent_id === "string" ? args.agent_id.trim() : "";
         if (!agentId) return "Give the held session's agent_id.";
         const status = await callPlugin("smart-session.guard.status", {});
-        const pause = (status?.pauses ?? []).find((p) => p.agentId === agentId && p.phase === "waiting");
-        if (!pause) return "Session Guard isn't holding that session, so there is nothing to move.";
+        const pauses = (status?.pauses ?? []).filter((p) => p.agentId === agentId);
+        // The waiting hold, else the latest one: the guard then says how that hold ended
+        // (`move-now-says-what-happened`), never a bare "isn't holding".
+        const pause = pauses.find((p) => p.phase === "waiting") ?? pauses.at(-1);
+        if (!pause) return "Session Guard hasn't held that session, so there is nothing to move.";
         try {
           const result = await callPlugin("smart-session.guard.move-now", { agentId, pauseId: pause.id });
-          return result?.outcome === "already"
-            ? "It already runs on an account with room; it continues there."
-            : "Moved to an account with room; its background jobs were stopped and it is told which, and it continues there.";
+          if (typeof result?.detail === "string" && result.detail) return result.detail;
+          return result?.outcome === "already" ? "It already runs on an account with room; it continues there." : "Moved to an account with room; it continues there.";
         } catch (error) {
           return `Not moved: ${error instanceof Error ? error.message : String(error)}`;
         }

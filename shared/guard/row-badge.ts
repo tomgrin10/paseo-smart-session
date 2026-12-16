@@ -6,7 +6,7 @@
  * (`server/guard/labels.ts`): a label is a host-wide named entity and can't carry a time, a badge can.
  */
 import { HELD_LABELS, heldUntil, moveWaitLine } from "./hold.ts";
-import { heldWhere } from "./presentation.ts";
+import { heldLine, heldWhere } from "./presentation.ts";
 import { isPending, timestamp, type Pause } from "./policy.ts";
 
 export type RowBadgeTone = "muted" | "success" | "warning" | "danger" | "info";
@@ -55,9 +55,11 @@ function oneHeldInFull(pause: Pause, now: number, moment: (iso: string) => strin
   if (line !== null) return line.charAt(0).toLowerCase() + line.slice(1);
   const at = heldUntil(pause);
   const reset = timestamp(at);
-  if (reset === null) return "the reset time isn't reported yet";
+  if (reset !== null && reset <= now) return `its reset was ${moment(at!)}, waiting for a fresh reading`;
+  // `hold-says-why`: what holds it and until when, its jobs and Move now, as the page row says it.
+  const held = heldLine(pause, moment);
   const where = heldWhere(pause);
-  return reset <= now ? `its reset was ${moment(at!)}, waiting for a fresh reading` : `until ${moment(at!)}${where ? `, then it ${where}` : ""}`;
+  return `${held.charAt(0).toLowerCase()}${held.slice(1)}${where ? `, then it ${where}` : ""}`;
 }
 
 /**

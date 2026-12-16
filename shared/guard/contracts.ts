@@ -64,7 +64,8 @@ export const resumeNowRpc = defineRpc({
  */
 export const moveNowRpc = defineRpc({
   name: "smart-session.guard.move-now", input: z.object({ agentId: z.string().min(1), pauseId: z.string().min(1) }),
-  output: z.object({ outcome: z.string(), detail: z.string().nullable() }),
+  // `move-now-says-what-happened`: moved, already, pending, held (not moved, and why) or not-held (how it ended).
+  output: z.object({ outcome: z.enum(["moved", "already", "pending", "held", "not-held"]), detail: z.string() }),
 });
 export const dismissPauseRpc = defineRpc({
   name: "smart-session.guard.dismiss-pause", input: z.object({ agentId: z.string().min(1), pauseId: z.string().min(1) }),

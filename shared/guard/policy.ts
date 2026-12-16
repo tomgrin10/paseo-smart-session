@@ -111,6 +111,24 @@ export const PauseSchema = z.object({
    */
   resetAccount: z.string().optional(),
   nextRoomAt: z.string().optional(),
+  /**
+   * Invariant (`idle-jobs-run`): held in the foreground, never frozen, because the session was waiting on
+   * background work when the hold began (`waitsOnBackground`): its jobs keep running and only its next turn
+   * is held. Display only past the hold's start. Unknown to the standalone plugin, as `idle` is.
+   */
+  jobsRun: z.boolean().optional(),
+  /**
+   * The window that actually put the account at its limit when it isn't the session window the hold
+   * anchors on (`windowId`): ZeroSub records a weekly limit on the account and the guard reads the
+   * session window as full until then (`withOut`), so `windowId` says five_hour while the reset is the
+   * weekly one. Display only (`limitWord`). Unknown to the standalone plugin, as `idle` is.
+   */
+  limitWindow: z.string().optional(),
+  /**
+   * Another account has room now and ZeroSub could move the session there (`failsOver`), so the page
+   * and `guard_move_now` offer Move now. Display only, refreshed each pass.
+   */
+  roomElsewhere: z.boolean().optional(),
   /** Its move waits for background work (`MoveWaitSchema`). Unknown to the standalone plugin, as `idle` is. */
   moveWait: MoveWaitSchema.optional(),
   /** The background work the guard stopped to move it; its continuation names each one. */
@@ -144,6 +162,11 @@ export interface Agent {
   lastError?: string;
   /** The daemon's last activity time: unchanged when its idle collector closes the session. */
   updatedAt?: string | null;
+  /**
+   * Paseo's count of the background work the session left running (shells, monitors), heartbeats
+   * apart. Absent from a daemon that predates it. Read by `waitsOnBackground` (`shared/guard/hold.ts`).
+   */
+  backgroundWork?: { count: number; runningCount?: number; heartbeatCount?: number };
 }
 export interface UsageWindow {
   id: string; usedPct?: number | null; remainingPct?: number | null; resetsAt?: string | null;

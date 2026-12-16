@@ -372,6 +372,20 @@ export interface AccountView {
    * own account: ZeroSub then moves it by itself, and asking as well would move it twice.
    */
   moveTarget(agentId: string, provider: string): string | null;
+  /**
+   * The account a person's Move now asks ZeroSub to move this agent to: `moveTarget`'s pick, but also while
+   * ZeroSub has recorded a limit on the agent's own account. ZeroSub's own mover then waits for the agent's
+   * background work, and a person asking to stop that work is the one move it doesn't make by itself.
+   */
+  roomTarget(agentId: string, provider: string): string | null;
+  /**
+   * The window that has the agent's own account at its limit, by the account's own reading (before the
+   * session window is shown full until the limit ends) and the guard's rule (`hasRoom`): of the windows
+   * at their limit, the one whose reset comes last, as Paseo
+   * names it ("five_hour", "weekly"); "limit" for a limit ZeroSub recorded with no full window to show it;
+   * null when the account has room.
+   */
+  limitWindow(agentId: string, provider: string): string | null;
   /** The account ZeroSub's session record names for this agent, or null. */
   accountId(agentId: string, provider: string): string | null;
   /** The person pinned this agent to its account in ZeroSub (binding source `user`): never move it unasked. */
@@ -436,7 +450,25 @@ export function accountView(
     pinned: (agentId) => snapshot.bindings?.[agentId]?.source === "user",
     moveTarget(agentId, provider) {
       const account = accountOf(snapshot, agentId, provider);
-      if (!account || !snapshot.autoSwitch || limited(account, now)) return null;
+      if (!account || limited(account, now)) return null;
+      return this.roomTarget(agentId, provider);
+    },
+    limitWindow(agentId, provider) {
+      const account = accountOf(snapshot, agentId, provider);
+      if (!account) return null;
+      const own = account.kind === "main" ? usage.providers.find((p) => p.providerId === provider) : accountUsage(snapshot, account);
+      let best: { id: string; at: number } | null = null;
+      for (const window of own?.status === "available" ? own.windows : []) {
+        const resets = time(window.resetsAt) ?? Infinity;
+        const limit = policy.windowIds.includes(window.id) ? policy.thresholdPct : 100;
+        if (resets <= now || (pctOf(window) ?? 0) < limit) continue;
+        if (best === null || resets > best.at) best = { id: window.id, at: resets };
+      }
+      return best?.id ?? (limited(account, now) ? "limit" : null);
+    },
+    roomTarget(agentId, provider) {
+      const account = accountOf(snapshot, agentId, provider);
+      if (!account || !snapshot.autoSwitch) return null;
       const peak = (id: string) => Math.max(0, ...(snapshot.readings[id]?.windows.filter((window) => !rolledOver(window, now)).map((window) => window.usedPct) ?? []));
       const open = snapshot.accounts.filter((other) =>
         other.family === account.family && other.id !== account.id && hasRoom(snapshot, other, policy.thresholdPct, policy.windowIds, now));

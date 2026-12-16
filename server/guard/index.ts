@@ -38,6 +38,7 @@ import { agentGuardSummary, callerProtection, heldUntil } from "../../shared/gua
 import { moveWaitLine } from "../../shared/guard/hold.ts";
 import { sharedDaemon } from "../daemon.ts";
 import { freshestUsage } from "../store.ts";
+import { readTurnEnd } from "../hooklib/turn-end.mjs";
 import type { Connect, GuardClient } from "./client.ts";
 import { Engine, type ReadAccounts } from "./engine.ts";
 import { WorkspaceLabels } from "./labels.ts";
@@ -170,6 +171,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   const engine = new Engine(store, readPolicy, connect, Date.now, options.processes ?? new LinuxProcessControl(), publish, readUsage, readAccounts);
   // Seam C: the guard asks ZeroSub to move a session at its threshold (`Engine.askMove`).
   engine.zerosubPluginId = () => zerosubInstallId();
+  // `idle-jobs-run` on a daemon whose listing has no `backgroundWork`: the Stop hook's record of the last turn end.
+  engine.endedWithTasks = (agentId) => readTurnEnd(agentId)?.background === true;
   const recovery = new TransientRecovery({
     ...options.transient,
     policy: async () => (await readPolicy()).retryTransientErrors,
@@ -413,7 +416,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   });
   server.handle(moveNowRpc, async ({ agentId, pauseId }) => {
     await requireOwner();
-    const result = await engine.moveNow(agentId, pauseId);
+    // The daemon's clock zone isn't the reader's: times go out in UTC, said so.
+    const result = await engine.moveNow(agentId, pauseId, (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`);
     afterAction();
     void refresh();
     return result;
