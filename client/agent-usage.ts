@@ -1,0 +1,115 @@
+/**
+ * One agent's context occupancy, read for that agent alone and only while something on screen needs it (Paseo 0.20+;
+ * see `host-agents.ts`). Kept free of host modules so `agent-usage.test.ts` can run it.
+ */
+import { useEffect, useSyncExternalStore } from "react";
+import type { HostStateHooks } from "./host-agents.ts";
+
+/** Context occupancy as of the agent's last reading; null fields until it has run a turn. */
+export interface AgentUsage {
+  readonly usedTokens: number | null;
+  readonly maxTokens: number | null;
+}
+
+/** The slice of the plugin client this needs: `paseo.agents.ref(id).refresh()`, one `fetch_agent`. */
+interface UsageClient {
+  readonly paseo: { readonly agents: unknown };
+}
+
+/** While a turn runs, how often the one on-screen agent's usage is re-read (Paseo sends no snapshot change for it). */
+export const RUNNING_USAGE_MS = 20_000;
+
+interface UsageAgentHandle {
+  refresh(): Promise<{ agent?: { lastUsage?: { contextWindowUsedTokens?: number; contextWindowMaxTokens?: number } | null } } | null>;
+}
+
+function usageOf(lastUsage: { contextWindowUsedTokens?: number; contextWindowMaxTokens?: number } | null | undefined): AgentUsage {
+  const used = lastUsage?.contextWindowUsedTokens;
+  const max = lastUsage?.contextWindowMaxTokens;
+  return {
+    usedTokens: typeof used === "number" && Number.isFinite(used) ? used : null,
+    maxTokens: typeof max === "number" && Number.isFinite(max) && max > 0 ? max : null,
+  };
+}
+
+/**
+ * Per-agent usage, fetched one agent at a time and only when asked. Shared by the pill and its popover, so opening
+ * the popover reads what the pill already has.
+ */
+export function createAgentUsage(client: UsageClient) {
+  const usage = new Map<string, AgentUsage>();
+  const inFlight = new Map<string, Promise<void>>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  let disposed = false;
+
+  function set(agentId: string, next: AgentUsage): void {
+    const known = usage.get(agentId);
+    // A reading with no usage is not a reading of zero: keep the last one.
+    if (next.usedTokens === null && known !== undefined) return;
+    if (known !== undefined && known.usedTokens === next.usedTokens && known.maxTokens === next.maxTokens) return;
+    usage.set(agentId, next);
+    version += 1;
+    for (const listener of [...listeners]) listener();
+  }
+
+  /** One `fetch_agent` for this agent; a read already in flight is shared. */
+  function read(agentId: string): Promise<void> {
+    const pending = inFlight.get(agentId);
+    if (pending) return pending;
+    const ref = (client.paseo.agents as unknown as { ref?: (id: string) => UsageAgentHandle }).ref;
+    if (disposed || typeof ref !== "function" || agentId === "") return Promise.resolve();
+    const task = (async () => {
+      try {
+        const result = await ref.call(client.paseo.agents, agentId).refresh();
+        if (!disposed && result?.agent) set(agentId, usageOf(result.agent.lastUsage));
+      } catch {
+        // The popover's own context read still answers; the next status change retries.
+      } finally {
+        inFlight.delete(agentId);
+      }
+    })();
+    inFlight.set(agentId, task);
+    return task;
+  }
+
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const getVersion = () => version;
+
+  return {
+    get: (agentId: string): AgentUsage | undefined => usage.get(agentId),
+    read,
+    subscribe,
+    version: getVersion,
+    /**
+     * This agent's usage, for a component on screen: read once on mount, again whenever the host's snapshot of it
+     * moves (a turn starts or ends), and every `RUNNING_USAGE_MS` while it runs. Nothing for agents not on screen.
+     */
+    useUsage(hooks: HostStateHooks, agentId: string): AgentUsage | undefined {
+      useSyncExternalStore(subscribe, getVersion, getVersion);
+      const stamp = hooks.useAgent(agentId, (agent) => `${agent.status}|${agent.updatedAt}|${agent.lastActivityAt}`, Object.is);
+      const running = stamp?.startsWith("running|") ?? false;
+      useEffect(() => {
+        void read(agentId);
+      }, [agentId, stamp]);
+      useEffect(() => {
+        if (!running) return;
+        const timer = setInterval(() => void read(agentId), RUNNING_USAGE_MS);
+        return () => clearInterval(timer);
+      }, [agentId, running]);
+      return usage.get(agentId);
+    },
+    dispose(): void {
+      disposed = true;
+      listeners.clear();
+      usage.clear();
+    },
+  };
+}
+
+export type AgentUsageStore = ReturnType<typeof createAgentUsage>;

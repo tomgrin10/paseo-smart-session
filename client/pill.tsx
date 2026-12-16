@@ -23,10 +23,11 @@
 
 import type { PluginButtonIconProps, PluginClientContext, PluginButtonRegistration } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 import { enrolmentState } from "../shared/governor";
-import type { AgentDirectory } from "./agents";
+import { directoryUsage, type AgentDirectory, type UsageReader } from "./agents";
+import type { AgentUsageStore, ComposerPillItemProps, ComposerPillPopoverProps, HostAgentState } from "./host-agents.ts";
 import { Ring, toneFill } from "./charts";
 import { subscribeDisplay } from "./display";
 import { guardSnapshot, pillPause, subscribeGuard } from "./guard/status";
@@ -64,7 +65,7 @@ export function contributeClient(client: PluginClientContext, agents: AgentDirec
   /** Every agent this app knows of, and its pill registration while one is up. */
   const tracked = new Map<string, { workspaceId: string; handle: PluginButtonRegistration | null; signature: string }>();
   const Icon = makeIcon(agents);
-  const Content = makeContextPopover(client, agents);
+  const Content = makeContextPopover(client, directoryUsage(agents));
   // The Display switch; shown until the saved preference says otherwise, like the old gate.
   let displayOn = true;
 
@@ -144,5 +145,81 @@ export function contributeClient(client: PluginClientContext, agents: AgentDirec
     unsubscribeGuard();
     unsubscribeStore();
     for (const agentId of [...tracked.keys()]) forget(agentId);
+  };
+}
+
+/** The Display switch's composer-pill preference as a store, for the pill item's component. */
+function displayStore() {
+  let on = true;
+  const listeners = new Set<() => void>();
+  const stop = subscribeDisplay((values) => {
+    if (values.enable_composer_button === on) return;
+    on = values.enable_composer_button;
+    for (const listener of [...listeners]) listener();
+  });
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    read: () => on,
+    stop,
+  };
+}
+
+/**
+ * Paseo 0.20+: one declarative pill item, mounted by the host on each visible agent's composer. Nothing here
+ * lists agents: the host says which agent a pill is for and whether it is closed (its state hooks), and the ring's
+ * context is read for that one agent while its pill is on screen (`host-agents.ts`). Same pill, same words, same
+ * popover as the registrations in `contributeClient`, which older hosts keep.
+ */
+export function contributePillItem(client: PluginClientContext, state: HostAgentState, usage: AgentUsageStore) {
+  const display = displayStore();
+  const reader: UsageReader = { usage: usage.get, subscribe: usage.subscribe, version: usage.version };
+  const ContextPopover = makeContextPopover(client, reader);
+  const Content = (props: ComposerPillPopoverProps) => <ContextPopover {...(props as unknown as Parameters<typeof ContextPopover>[0])} context="agent" agentId={props.agentId} workspaceId={props.workspaceId} />;
+  const { ComposerPill } = state;
+
+  function SmartSessionPillItem({ agentId, theme, openPopover }: ComposerPillItemProps) {
+    const pills = useSyncExternalStore(subscribePills, pillSnapshot, pillSnapshot);
+    const status = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
+    const displayOn = useSyncExternalStore(display.subscribe, display.read, display.read);
+    const closed = state.hooks.useAgent(agentId, (agent) => agent.status === "closed", Object.is) ?? false;
+    const reading = usage.useUsage(state.hooks, agentId);
+    // The icon reads the same stores; one component per agent and theme, so the pill never remounts its icon.
+    const RingIcon = useMemo(() => makeItemIcon(agentId, theme, usage), [agentId, theme]);
+    if (closed || !pillVisible(agentId, pills, status, displayOn)) return null;
+    const { label, title } = describePill(agentId, reading, pills, status);
+    return <ComposerPill icon={RingIcon} label={label} title={title} onPress={() => openPopover(Content)} />;
+  }
+
+  const removeItem = state.addComposerPillItem({ id: "smart-compact", title: "Smart Session", Component: SmartSessionPillItem });
+  const refresh = () => refreshPills(() => client.rpc(enrolmentState, {}));
+  void refresh().catch(() => undefined);
+  const timer = setInterval(() => void refresh().catch(() => undefined), REFRESH_MS);
+  return () => {
+    clearInterval(timer);
+    display.stop();
+    void removeItem();
+  };
+}
+
+function makeItemIcon(agentId: string, theme: ComposerPillItemProps["theme"], usage: AgentUsageStore) {
+  return function SmartSessionPillRing(props: { size: number; color: string }) {
+    const current = useSyncExternalStore(subscribePills, pillSnapshot, pillSnapshot);
+    const status = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
+    useSyncExternalStore(usage.subscribe, usage.version, usage.version);
+    const c = theme.colors;
+    const pause = pillPause(status, agentId);
+    if (pause !== undefined) {
+      const stuck = pause.phase === "attention";
+      return <Icon name={stuck ? "TriangleAlert" : "Pause"} size={props.size} color={stuck ? c.statusDanger : c.statusWarning} />;
+    }
+    const enrolled = current.compactOn && current.enrolled.has(agentId);
+    const view = pillPresentation(usage.get(agentId), enrolled, current.thresholds, current.compactOn);
+    const color = view.tone !== "default" ? toneFill(c, view.tone) : enrolled ? c.foreground : c.foregroundMuted;
+    return <Ring size={props.size} color={color} fraction={view.fraction} mark={enrolled ? view.mark : null} upper={view.upper} />;
   };
 }

@@ -255,10 +255,21 @@
 - Enrolment is resolved in `server/settings.ts`: an explicit answer in `enrolment.json` outranks the
   state-file inference in both directions. Toggling is read-modify-write over one file, so it goes
   through the serializer — concurrent toggles otherwise lose one another.
-- `client/agents.ts` owns the one agent directory every composer pill reads. It must be an owned
-  `agents.list({ subscribe: {}, signal })` observation; bare `agents.subscribe()` only listens
-  locally and does not discover new agents (`RESEARCH.md` §5.1). Do not open a second one for a new
-  pill: `check-bundles.mjs` asserts the observation is released exactly once.
+- **Invariant (`client-no-full-listing`): the client bundle never opens a full agent or workspace listing on mount;
+  it reads the host's client state.** On Paseo 0.20+ (`hostAgentState` in `client/host-agents.ts`: `addComposerPillItem`,
+  `ComposerPill` and the `useAgent`/`useAgents` hooks, all feature-detected) the pill is one `addComposerPillItem`
+  that the host mounts per visible composer, and it and the row badges read the host's replica-backed agent state.
+  The one field that state lacks, an agent's `lastUsage`, is read for that one agent only (`agents.ref(id).refresh()`,
+  `client/agent-usage.ts`) while its pill is on screen: on mount, when the host's snapshot of it moves, and every
+  `RUNNING_USAGE_MS` while it runs. Anything else that truly needs a whole list opens it only while that UI is shown
+  and releases it when it closes. Root cause it fixes (2026-12-15): every app open sent `agents.list({ subscribe: {} })`
+  for the composer pills, a full directory download (358 KB at 760 agents) on the same socket and daemon thread as the
+  workspace being opened, while Paseo's own lists came from its cache. `check-bundles.mjs` runs the client as a 0.20+
+  host and fails on any `agents.list` or `workspaces.list`; `agent-usage.test.ts` pins the one-agent read.
+- `client/agents.ts` owns the agent directory older hosts (before 0.20) still need, because a registration per agent
+  needs every agent's workspace. It must be an owned `agents.list({ subscribe: {}, signal })` observation; bare
+  `agents.subscribe()` only listens locally and does not discover new agents (`RESEARCH.md` §5.1). Do not open a
+  second one for a new pill: `check-bundles.mjs` asserts the observation is released exactly once.
 - `client/pill.tsx` owns Smart Session's one composer pill, `client/pill-view.ts` what it says (plain
   functions, tested in `pill.test.ts`), `client/pill-store.ts` its Smart Compact state and
   `client/guard/status.ts` its protection state (one `smart-session.guard.status` poll per bundle). Pill state lives in
@@ -267,8 +278,8 @@
   a poll. A registration bakes in the workspace and cannot be patched, so an agent that moves
   workspace needs a new one, and one that closes must be dropped. The pill is a context ring (the
   arc is the session's context, the ticks its two compact lines, muted when the session is not enrolled)
-  with the percentage as its label; context comes from the shared agent directory's `lastUsage`, so
-  it moves every turn without a poll of its own. Pressing it opens `client/popover.tsx`: context,
+  with the percentage as its label; context comes from the agent's `lastUsage` (on 0.20+ read for that agent alone,
+  above; before 0.20 from the shared agent directory), so it moves every turn. Pressing it opens `client/popover.tsx`: context,
   compact lines, task state, last compaction, the enrolment switch and the per-session **Pause at the
   limit** switch. While this process governs a pending pause for the session, the pill becomes the
   pause (amber glyph, "Resumes 5:58 PM") and its popover leads with it; that pill is registered even
@@ -579,11 +590,12 @@
   turn ends" would have stayed put. Tests: "move-contract" in `guard-zerosub-limits.test.ts`.
 - **Row badges (`row-badges`, Paseo 0.17.1+).** `client/row-badges.tsx` registers two `addWorkspaceRowBadgeItem` items,
   `held` (icon `Pause`) and `account` (icon `UserRound`); their words are pure in `shared/guard/row-badge.ts`
-  (`row-badge.test.ts`). Held: pending pauses this process governs, by the agent directory's workspace (else the
+  (`row-badge.test.ts`). Held: pending pauses this process governs, by the agent's workspace (host state on 0.20+,
+  else the agent directory; else the
   pause's `workspaceId`): one hold says when it ends ("Held · 5:58 PM", "Held · moves 5:06 PM", `HELD_LABELS` where
   there's no time), several say "2 held · <first end>", a hold in `attention` turns it `danger`. Account: with ZeroSub
   and more than one account, the open sessions' accounts by `subscriptionName` ("Main", "2 accounts"), never an email.
-  No new poll: both read the guard status poll, the subscriptions poll and the agent directory. Feature-detected (the
+  No new poll: both read the guard status poll, the subscriptions poll and the host's agents (0.20+) or the directory. Feature-detected (the
   method and `WorkspaceRowBadge`): on an older host nothing registers. **Invariant: a held workspace says it once.**
   On a daemon whose `server_info.version` is 0.17.1 or later (`supportsRowBadges`, read once in `WorkspaceLabels` and
   only while something is held) no held label is assigned and the labels in our own record (`labelledWorkspaces`) come

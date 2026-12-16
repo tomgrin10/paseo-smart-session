@@ -10,8 +10,14 @@ const DIR = dirname(fileURLToPath(import.meta.url));
 /** Row badge items and their icons, checked to exist in Paseo's Lucide set (an unknown name throws in the app). */
 const ROW_BADGE_ITEMS = { held: "Pause", account: "UserRound" };
 
-/** `rowBadges`: run as Paseo 0.17.1+, which has `addWorkspaceRowBadgeItem` and `WorkspaceRowBadge`. */
-async function runClientBundle(code, { rowBadges = false } = {}) {
+/**
+ * `rowBadges`: run as Paseo 0.17.1+, which has `addWorkspaceRowBadgeItem` and `WorkspaceRowBadge`.
+ * `hostState`: run as Paseo 0.20+, which also has `addComposerPillItem`, `ComposerPill` and the state hooks
+ * (`useAgent`, `useAgents`). There the bundle must list nothing on mount: no `agents.list`, no `workspaces.list`.
+ */
+async function runClientBundle(code, { rowBadges = false, hostState = false } = {}) {
+  if (hostState) rowBadges = true;
+  const listings = [];
   const zod = await import("zod");
   const contracts = {
     defineSettings: (definition) => definition,
@@ -31,9 +37,13 @@ async function runClientBundle(code, { rowBadges = false } = {}) {
       Modal: Object.assign(() => null, { Content: () => null }), TextInput: () => null,
       useToast: () => ({ show() {}, error() {} }),
       ...(rowBadges ? { WorkspaceRowBadge: () => null } : {}),
+      ...(hostState ? { ComposerPill: () => null } : {}),
     },
     "@getpaseo/plugin": contracts,
-    "@getpaseo/plugin/client": { useRpc: () => async () => ({}), useSettings: () => ({ status: "loading" }), openExternalUrl: async () => undefined },
+    "@getpaseo/plugin/client": {
+      useRpc: () => async () => ({}), useSettings: () => ({ status: "loading" }), openExternalUrl: async () => undefined,
+      ...(hostState ? { useAgent: () => null, useAgents: () => [], useWorkspace: () => null, useWorkspaces: () => [], usePluginClientStateSource: () => null } : {}),
+    },
     "@getpaseo/plugin/client/react-native": {
       Icon: () => null,
       Modal: () => null,
@@ -72,7 +82,11 @@ async function runClientBundle(code, { rowBadges = false } = {}) {
     paseo: {
       agents: {
         subscribe() { return removable(); },
+        ref(agentId) {
+          return { id: agentId, async refresh() { listings.push(`agents.ref(${agentId}).refresh`); return null; } };
+        },
         async list(options) {
+          listings.push("agents.list");
           agentListOptions = options;
           return {
             entries: [{ agent: {
@@ -93,6 +107,13 @@ async function runClientBundle(code, { rowBadges = false } = {}) {
               },
             },
           };
+        },
+      },
+      workspaces: {
+        subscribe() { return removable(); },
+        async list() {
+          listings.push("workspaces.list");
+          return { entries: [] };
         },
       },
     },
@@ -195,6 +216,15 @@ async function runClientBundle(code, { rowBadges = false } = {}) {
       summary.push(`addTimelineRenderer(${item.kind})`);
       return removable();
     },
+    ...(hostState ? { addComposerPillItem(item) {
+      requireText(item?.id, "composer pill item id");
+      requireText(item?.title, "composer pill item title");
+      requireFunction(item?.Component, "composer pill item component");
+      summary.push(`addComposerPillItem(${item.id})`);
+      const registration = { id: item.id, agentId: null, removed: false, remove() { registration.removed = true; } };
+      registrations.push(registration);
+      return () => { registration.removed = true; };
+    } } : {}),
     addComposerPill(item) {
       requireText(item?.id, "composer pill id");
       requireText(item?.workspaceId, "composer pill workspace");
@@ -229,6 +259,7 @@ async function runClientBundle(code, { rowBadges = false } = {}) {
   if (typeof cleanup !== "function") throw new Error("client contribution must return cleanup");
   // Long enough for the pills' first RPCs to resolve, not for their polls to fire.
   await new Promise((resolve) => setImmediate(resolve));
+  if (hostState) return checkHostState(summary, listings, registrations, cleanup);
   if (agentListOptions?.subscribe === undefined) {
     throw new Error("composer pills must own an observed agent directory");
   }
@@ -301,6 +332,29 @@ async function runClientBundle(code, { rowBadges = false } = {}) {
   return summary;
 }
 
+/**
+ * Paseo 0.20+ (`client-no-full-listing`): the host keeps every agent and workspace in its replica cache and hands
+ * them to plugin surfaces, so opening the app must not make this bundle download the whole directory again.
+ */
+async function checkHostState(summary, listings, registrations, cleanup) {
+  const sent = [...listings];
+  // Cleanup first, so a failing check never leaves the bundle's polls running.
+  await cleanup();
+  if (sent.length > 0) {
+    throw new Error(`on Paseo 0.20+ the client must list nothing on mount (read the host's agent state); it sent ${sent.join(", ")}`);
+  }
+  const items = summary.filter((item) => item.startsWith("addComposerPillItem("));
+  if (items.join() !== "addComposerPillItem(smart-compact)") {
+    throw new Error(`on Paseo 0.20+ Smart Session draws one composer pill item, smart-compact; got ${items.join(", ") || "none"}`);
+  }
+  if (summary.some((item) => item.startsWith("addComposerPill("))) {
+    throw new Error("on Paseo 0.20+ the pill is one item, not a registration per agent");
+  }
+  if (!registrations.every((registration) => registration.removed)) throw new Error("cleanup did not remove the pill item");
+  await cleanup();
+  return summary;
+}
+
 console.log("Checking Paseo v0.8 runtime entries...");
 const boundaryFailures = auditRuntimeBoundaries(DIR);
 for (const failure of boundaryFailures) console.error(`  ✗ ${failure}`);
@@ -318,6 +372,8 @@ for (const target of ["client", "server"]) {
       console.log(`  ✓ client: ${summary.join(", ")}`);
       const badged = await runClientBundle(built.outputFiles[0].text, { rowBadges: true });
       console.log(`  ✓ client on Paseo 0.17.1+: ${badged.filter((item) => item.startsWith("addWorkspaceRowBadgeItem(")).join(", ")}`);
+      const current = await runClientBundle(built.outputFiles[0].text, { hostState: true });
+      console.log(`  ✓ client on Paseo 0.20+, no listing on mount: ${current.filter((item) => item.startsWith("addComposerPillItem(") || item.startsWith("addWorkspaceRowBadgeItem(")).join(", ")}`);
     } else {
       const usage = await esbuild.build({ entryPoints: [resolve(DIR, "server/usage-source.ts")], write: false, format: "cjs", platform: "node" });
       const zod = await import("zod");

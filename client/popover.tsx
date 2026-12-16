@@ -12,7 +12,7 @@ import { cancelResumeRpc, dismissPauseRpc, resumeNowRpc, setProtectionRpc, statu
 import { PAUSE_ACTIONS, THEN, THERE, actionNote, governorNotice, heldOn, heldUntil, heldWhere, heldWork, pausePresentation } from "../shared/guard/presentation";
 import { contextStatus, getSettings } from "../shared/smart-session";
 import { profileFor } from "../shared/thresholds";
-import type { AgentDirectory } from "./agents";
+import type { UsageReader } from "./agents";
 import { Meter, Ring, toneFill } from "./charts";
 import { governedPause, guardSnapshot, publishGuard, resumeMoment, sessionProtection, subscribeGuard } from "./guard/status";
 import { Button, Switch, TextLink, errorText, text, useNow } from "./kit";
@@ -27,7 +27,7 @@ import { hostPopoversAreRawCanvas, popoverCanvas } from "./popover-canvas/index"
 const OWN_PADDING = { padding: 0, gap: 0 } as const;
 
 /** The pill's popover: a pause when there is one, this session's context and both of its switches. */
-export function makeContextPopover(client: PluginClientContext, agents: AgentDirectory) {
+export function makeContextPopover(client: PluginClientContext, agents: UsageReader) {
   // Paseo 0.20 stopped scrolling popover bodies (getpaseo/paseo#12088): there the canvas scrolls a tall body (a pause
   // with its notes, say) instead of clipping it. Older Paseo passes it through to the host's own scroller.
   const Canvas = popoverCanvas({ createElement, Fragment, View, ScrollView }, hostPopoversAreRawCanvas(client));
@@ -56,7 +56,7 @@ export function makeContextPopover(client: PluginClientContext, agents: AgentDir
     const settingsQuery = useQuery({ queryKey: ["smart-session", "settings"], queryFn: () => readSettings({}), staleTime: 60_000 });
     const compactions = useQuery({ queryKey: ["smart-session", "compactions", agentId], queryFn: () => readCompactions({ agentId }), refetchInterval: 30_000 });
 
-    const agent = agents.current().get(agentId);
+    const agent = agents.usage(agentId);
     const row = detail.data?.agents[0];
     const used = agent?.usedTokens ?? row?.usedTokens ?? null;
     const max = agent?.maxTokens ?? row?.maxTokens ?? null;
