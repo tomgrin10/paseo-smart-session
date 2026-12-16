@@ -172,12 +172,12 @@ function displayStore() {
 /**
  * Paseo 0.20+: one declarative pill item, mounted by the host on each visible agent's composer. Nothing here
  * lists agents: the host says which agent a pill is for and whether it is closed (its state hooks), and the ring's
- * context is read for that one agent while its pill is on screen (`host-agents.ts`). Same pill, same words, same
+ * context is read for that one agent when its pill mounts, when its turn ends and when its popover opens (`agent-usage.ts`). Same pill, same words, same
  * popover as the registrations in `contributeClient`, which older hosts keep.
  */
 export function contributePillItem(client: PluginClientContext, state: HostAgentState, usage: AgentUsageStore) {
   const display = displayStore();
-  const reader: UsageReader = { usage: usage.get, subscribe: usage.subscribe, version: usage.version };
+  const reader: UsageReader = { usage: usage.get, subscribe: usage.subscribe, version: usage.version, refresh: (agentId) => void usage.read(agentId) };
   const ContextPopover = makeContextPopover(client, reader);
   const Content = (props: ComposerPillPopoverProps) => <ContextPopover {...(props as unknown as Parameters<typeof ContextPopover>[0])} context="agent" agentId={props.agentId} workspaceId={props.workspaceId} />;
   const { ComposerPill } = state;

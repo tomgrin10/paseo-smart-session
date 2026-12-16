@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createAgentUsage } from "./client/agent-usage.ts";
+import { createAgentUsage, readsUsage } from "./client/agent-usage.ts";
 
 function fakeClient(readings: Record<string, { contextWindowUsedTokens?: number; contextWindowMaxTokens?: number } | null>) {
   const calls: string[] = [];
@@ -81,4 +81,28 @@ test("nothing is read after dispose", async () => {
   usage.dispose();
   await usage.read("a1");
   assert.deepEqual(fake.calls, []);
+});
+
+test("the pill reads on mount and when a turn ends, never while one runs or on a timer", () => {
+  // Mount, whatever the agent is doing.
+  assert.equal(readsUsage(undefined, true), true);
+  assert.equal(readsUsage(undefined, false), true);
+  assert.equal(readsUsage(undefined, null), true);
+  // A turn ends: working -> settled.
+  assert.equal(readsUsage(false, true), true);
+  // A turn starts, or nothing changed: no read.
+  assert.equal(readsUsage(true, false), false);
+  assert.equal(readsUsage(true, true), false);
+  assert.equal(readsUsage(false, false), false);
+  // The agent leaves the host's state (closed or archived): no read.
+  assert.equal(readsUsage(true, null), false);
+  assert.equal(readsUsage(false, null), false);
+});
+
+test("the client has no usage timer", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["client/agent-usage.ts", "client/host-agents.ts"]) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /setInterval|setTimeout/, `${file} must not poll`);
+  }
 });

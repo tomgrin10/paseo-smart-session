@@ -2,7 +2,7 @@
  * One agent's context occupancy, read for that agent alone and only while something on screen needs it (Paseo 0.20+;
  * see `host-agents.ts`). Kept free of host modules so `agent-usage.test.ts` can run it.
  */
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { HostStateHooks } from "./host-agents.ts";
 
 /** Context occupancy as of the agent's last reading; null fields until it has run a turn. */
@@ -16,8 +16,16 @@ interface UsageClient {
   readonly paseo: { readonly agents: unknown };
 }
 
-/** While a turn runs, how often the one on-screen agent's usage is re-read (Paseo sends no snapshot change for it). */
-export const RUNNING_USAGE_MS = 20_000;
+/**
+ * When the on-screen pill reads its agent's usage: when it mounts, and when a turn ends (the host's snapshot of the
+ * agent goes from working to settled, a change the host already pushes). Never on a timer: Paseo's snapshot doesn't
+ * carry `lastUsage` and isn't touched when it changes, so mid-turn the pill keeps its last reading until the turn ends.
+ * `previous` is undefined before the first render's decision.
+ */
+export function readsUsage(previous: boolean | undefined, settled: boolean | null): boolean {
+  if (previous === undefined) return true;
+  return previous === false && settled === true;
+}
 
 interface UsageAgentHandle {
   refresh(): Promise<{ agent?: { lastUsage?: { contextWindowUsedTokens?: number; contextWindowMaxTokens?: number } | null } } | null>;
@@ -87,21 +95,18 @@ export function createAgentUsage(client: UsageClient) {
     subscribe,
     version: getVersion,
     /**
-     * This agent's usage, for a component on screen: read once on mount, again whenever the host's snapshot of it
-     * moves (a turn starts or ends), and every `RUNNING_USAGE_MS` while it runs. Nothing for agents not on screen.
+     * This agent's usage, for a component on screen (`readsUsage`): read on mount and when a turn ends. No timer,
+     * and nothing for agents not on screen.
      */
     useUsage(hooks: HostStateHooks, agentId: string): AgentUsage | undefined {
       useSyncExternalStore(subscribe, getVersion, getVersion);
-      const stamp = hooks.useAgent(agentId, (agent) => `${agent.status}|${agent.updatedAt}|${agent.lastActivityAt}`, Object.is);
-      const running = stamp?.startsWith("running|") ?? false;
+      const settled = hooks.useAgent(agentId, (agent) => agent.status !== "running" && agent.status !== "initializing", Object.is);
+      const previous = useRef<{ agentId: string; settled: boolean | null } | null>(null);
       useEffect(() => {
-        void read(agentId);
-      }, [agentId, stamp]);
-      useEffect(() => {
-        if (!running) return;
-        const timer = setInterval(() => void read(agentId), RUNNING_USAGE_MS);
-        return () => clearInterval(timer);
-      }, [agentId, running]);
+        const before = previous.current?.agentId === agentId ? previous.current.settled ?? undefined : undefined;
+        if (readsUsage(before, settled)) void read(agentId);
+        previous.current = { agentId, settled };
+      }, [agentId, settled]);
       return usage.get(agentId);
     },
     dispose(): void {

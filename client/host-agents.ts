@@ -6,7 +6,7 @@
  * app open a full directory download (358 KB at 760 agents) on the same socket as the workspace being opened, so on a
  * host that can mount the pill per composer this bundle lists nothing: the pill, its popover and the row badges read
  * the host's state, and the one field it lacks, an agent's context occupancy (`lastUsage`), is fetched for that one
- * agent only while its pill is on screen (`useAgentUsage`).
+ * agent only, when its pill mounts, when its turn ends and when its popover opens (`agent-usage.ts`); no timer.
  *
  * The hooks come from the host at runtime; the repo builds against 0.14's types, so they are typed here and read off
  * the module namespace, never assumed (an older host simply has none and keeps `client/agents.ts`).
@@ -25,7 +25,7 @@ export interface HostAgent {
   readonly lastActivityAt: string;
 }
 
-export { createAgentUsage, RUNNING_USAGE_MS, type AgentUsage, type AgentUsageStore } from "./agent-usage.ts";
+export { createAgentUsage, readsUsage, type AgentUsage, type AgentUsageStore } from "./agent-usage.ts";
 
 type Equals<T> = (left: T | null, right: T | null) => boolean;
 export interface HostStateHooks {

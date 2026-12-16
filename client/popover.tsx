@@ -1,4 +1,4 @@
-import { createElement, Fragment, useState, useSyncExternalStore } from "react";
+import { createElement, Fragment, useEffect, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useRpc, type PluginButtonContentProps, type PluginClientContext } from "@getpaseo/plugin/client";
@@ -40,6 +40,8 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
     const guard = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
     const subs = useSyncExternalStore(subscribeSubscriptions, subscriptionsSnapshot, subscriptionsSnapshot);
     useSyncExternalStore(agents.subscribe, agents.version, agents.version);
+    // Opening the popover is a moment to read this session's context afresh (where it isn't live already).
+    useEffect(() => agents.refresh?.(agentId), [agentId]);
     const readContext = useRpc(contextStatus);
     const readCompactions = useRpc(listCompactions);
     const writeEnrolment = useRpc(setEnrolment);
