@@ -44,6 +44,12 @@ export const PolicySchema = z.object({
    * stops it: the session waits for the work to end or for the reset. See `moveWaitPlan`.
    */
   stopBackgroundWorkAfterMinutes: z.number().int().min(0).max(120).default(10),
+  /**
+   * `a-guard-hold-always-hands-back`: a held session ZeroSub reopens on another account (a move the guard didn't ask
+   * for, or one that landed late) keeps its hold until it is idle there and gets the moved continuation; a mid-task
+   * hold that ends with nothing sent goes to Follow-up's Needs you. False ends such holds as before (kill switch).
+   */
+  handBackAfterMove: z.boolean().default(true),
   providerIds: z.array(z.string().min(1)).default([]),
   windowIds: z.array(z.string().min(1)).min(1).default(["five_hour", "session"]),
   continuation: z.string().trim().min(1).max(8000).default(DEFAULT_CONTINUATION),
@@ -135,6 +141,12 @@ export const PauseSchema = z.object({
   stoppedJobs: z.array(BackgroundJobSchema).optional(),
   /** Turns that messages or notifications started during the hold, which the guard stopped; the continue names them. */
   heldMessages: z.number().int().nonnegative().optional(),
+  /**
+   * `a-guard-hold-always-hands-back`: the hold stopped work and ended with nothing sent for a reason no person chose
+   * (`UNATTENDED`), so the session sits stopped mid-task: Needs you shows it until the session runs again. Unknown to
+   * the standalone plugin.
+   */
+  unattended: z.boolean().optional(),
   /**
    * Invariant (`hold-ends-accounted`): what followed the hold's end: `sent` (the continuation or Resume now's
    * message), `continued` (the session went on by itself: a thawed turn, a running one), `unconfirmed` (a send that

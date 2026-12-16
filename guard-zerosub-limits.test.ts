@@ -23,6 +23,7 @@ import { ENDED_MOVED, heldUntil, waitsOnBackground, ZEROSUB_MOVE_GRACE_MS, ZeroS
 import { heldLine, limitWord } from "./shared/guard/presentation.ts";
 import { promptCard } from "./shared/chat.ts";
 import { moveAskDue, readMoveReply } from "./shared/guard/move-reply.ts";
+import { guardAttentionItems } from "./shared/guard/attention.ts";
 import type { GuardClient } from "./server/guard/client.ts";
 import type { ProcessControl } from "./server/guard/processes.ts";
 
@@ -1501,4 +1502,118 @@ test("hold-ends-accounted: a background job's end notification during a hold is 
   assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
   assert.match(f.sent[0]!, /1 message reached this session while it was held; Session Guard stopped the turn it started, so read it above and act on it now\./);
   assert.equal((await f.pauses())[0]!.heldMessages, 1);
+});
+
+/**
+ * Invariant (`a-guard-hold-always-hands-back`): a hold that stopped a turn ends in exactly one continuation, whatever
+ * ends it, a ZeroSub move the guard didn't ask for included; or, when it can't send one, the stop is reported in
+ * Follow-up's Needs you. Root cause it fixes (2026-12-16, invented ids and times here): ZeroSub reopened held sessions
+ * on another account by its own mover, or more than five minutes after the guard asked; Paseo lists a session it
+ * reopens as closed for a moment, the guard took that for a person's close and ended the hold with nothing sent.
+ */
+async function heldMidTask(t: { after(fn: () => Promise<void>): void }, policy: Partial<Policy> = {}) {
+  const f = await fixture(t, { policy });
+  f.zs.sessions.x = "claude-a";
+  bothFull(f.zs);
+  await f.engine.tick();
+  assert.deepEqual(f.log, ["guard:interrupt"], "held mid-task");
+  return f;
+}
+/** ZeroSub reopens the session on B: Paseo lists it closed, then idle again on the new account. */
+function zerosubReopens(f: Awaited<ReturnType<typeof fixture>>, at: number) {
+  f.zs.read("claude-b", { at: at - MIN, fiveHour: 0, fiveResets: T0 + 8 * HOUR });
+  f.zs.move("x", "claude-b", at);
+  f.agent.status = "closed"; f.agent.activeTurn = null;
+}
+
+test("a-guard-hold-always-hands-back: a move by ZeroSub's own mover, never asked for, gets one moved continuation once the session is idle", async t => {
+  const f = await heldMidTask(t);
+  const [pause] = await f.pauses();
+  // The guard never saw B with room: ZeroSub read it and moved the session in between two passes.
+  zerosubReopens(f, T0 + 40 * MIN);
+  f.at(T0 + 40 * MIN + 10_000);
+  await f.engine.tick();
+  assert.equal((await f.pauses())[0]!.phase, "waiting", "a reopen is not a person's close: the hold waits for it");
+  f.agent.status = "idle";
+  f.at(T0 + 41 * MIN);
+  await f.engine.tick();
+  await f.engine.tick();
+  f.at(T0 + 50 * MIN);
+  await f.engine.tick();
+  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "exactly one continuation, never a second");
+  assert.ok(f.sent[0]!.startsWith(MOVED_LEAD), "it says the session moved");
+  const [ended] = await f.pauses();
+  assert.deepEqual([ended!.followUp?.outcome, ended!.followUp?.reason], ["sent", "moved"]);
+});
+
+test("a-guard-hold-always-hands-back: a move that lands more than five minutes after the guard asked still hands back", async t => {
+  const f = await heldMidTask(t);
+  const [pause] = await f.pauses();
+  f.at(T0 + 3 * HOUR + MIN);
+  f.zs.read("claude-b", { at: f.now, fiveHour: 0, fiveResets: T0 + 8 * HOUR });
+  await f.engine.tick();
+  f.at(f.now + ZEROSUB_MOVE_GRACE_MS);
+  await f.engine.tick();
+  zerosubReopens(f, f.now + 9 * MIN);
+  f.at(f.now + 9 * MIN + 10_000);
+  await f.engine.tick();
+  assert.equal((await f.pauses())[0]!.phase, "waiting");
+  f.agent.status = "idle";
+  f.at(f.now + 30_000);
+  await f.engine.tick();
+  await f.engine.tick();
+  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.ok(f.sent[0]!.startsWith(MOVED_LEAD));
+});
+
+test("a-guard-hold-always-hands-back: a moved session that never reopens ends as a stop Needs you shows, never silently", async t => {
+  const f = await heldMidTask(t);
+  zerosubReopens(f, T0 + 40 * MIN);
+  f.at(T0 + 40 * MIN + 10_000);
+  await f.engine.tick();
+  f.at(T0 + 40 * MIN + 11 * MIN);
+  await f.engine.tick();
+  const [ended] = await f.pauses();
+  assert.equal(ended!.phase, "cancelled");
+  assert.equal(f.continuations().length, 0, "a session that stays closed is never opened by the guard");
+  assert.equal(ended!.unattended, true);
+  const items = guardAttentionItems([ended!]);
+  assert.equal(items.length, 1, "the stop goes to Needs you");
+  assert.equal(items[0]!.agentId, "x");
+  // Once the agent runs again (a person or another agent picked it up), the item goes.
+  f.agent.status = "running"; f.agent.activeTurn = { turnId: "picked-up" }; f.agent.lastUserMessageAt = iso(f.now + 1);
+  f.at(f.now + MIN);
+  await f.engine.tick();
+  assert.equal(guardAttentionItems(await f.pauses()).length, 0);
+});
+
+test("a-guard-hold-always-hands-back: a person's choice and an idle hold never become a Needs you item", async t => {
+  const f = await heldMidTask(t);
+  await f.engine.dismissPause("x", (await f.pauses())[0]!.id);
+  const [dismissed] = await f.pauses();
+  assert.equal(dismissed!.phase, "cancelled");
+  assert.equal(guardAttentionItems([dismissed!]).length, 0, "Dismiss is a person's choice: they continue it");
+  const { f: g, tickAt } = await idleWithJobs(t);
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  g.agent.status = "closed";
+  await tickAt(T0 + 20 * MIN);
+  const [idle] = await g.pauses();
+  assert.equal(idle!.phase, "cancelled");
+  assert.equal(guardAttentionItems([idle!]).length, 0, "nothing was running, so nothing needs a look");
+});
+
+test("a-guard-hold-always-hands-back: with handBackAfterMove off, a reopened session ends as before (kill switch)", async t => {
+  const f = await heldMidTask(t, { handBackAfterMove: false } as Partial<Policy>);
+  zerosubReopens(f, T0 + 40 * MIN);
+  f.at(T0 + 40 * MIN + 10_000);
+  await f.engine.tick();
+  const [ended] = await f.pauses();
+  assert.equal(ended!.phase, "cancelled");
+  assert.equal(ended!.followUp?.reason, "closed");
+  assert.equal(ended!.unattended, undefined);
+  f.agent.status = "idle";
+  f.at(T0 + 41 * MIN);
+  await f.engine.tick();
+  assert.equal(f.continuations().length, 0);
 });
