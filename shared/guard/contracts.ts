@@ -76,3 +76,10 @@ export const demoPauseRpc = defineRpc({
 });
 // Obtains the host-owned IPC API; network clients cannot impersonate plugins.
 export const runtimeRpc = defineRpc({ name: "smart-session.guard.runtime", input: z.object({}), output: z.object({ ok: z.boolean() }) });
+
+/**
+ * `smart-session.guard.status-feed` (plugin subscriptions, Paseo 0.17.1+): `statusRpc`'s answer, pushed when it
+ * changes (after each governor pass and each action), never on a timer of its own. `checkedAt` alone never pushes.
+ * An older host refuses it and the client keeps its poll (`client/feed.ts`, invariant `push-before-poll`).
+ */
+export const statusFeed = { name: "smart-session.guard.status-feed", input: z.object({}), event: statusRpc.output } as const;

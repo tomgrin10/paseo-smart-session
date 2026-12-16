@@ -12,7 +12,8 @@ import { reportIssueRpc, reportLinkRpc, reportSendRpc, reportTargetsRpc } from "
 import { budgetPool, subscriptionsView } from "./server/subscriptions.ts";
 import { accountsReports, forgetAccountsReport } from "./server/accounts-report.ts";
 import { reportLines } from "./shared/accounts-report.ts";
-import { displayPreferences } from "./shared/display";
+import { displayFeed, displayPreferences } from "./shared/display";
+import { ValueFeed, serveFeed } from "./server/feed.ts";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { Invoke } from "./server/native-tools.ts";
 
@@ -89,7 +90,13 @@ function recording(host: PluginServerContext): { server: PluginServerContext; in
 export default function contribute(host: PluginServerContext) {
   const { server, invoke } = recording(host);
   const removeSessionMcp = contributeSessionMcp(server, invoke);
-  server.registerSettings(displayPreferences);
+  const display = server.registerSettings(displayPreferences);
+  // Paseo 0.17.1+: the display document pushed on every write, so the sidebar row and the pill follow a switch at
+  // once with no client poll; an older host refuses the feed and its clients keep polling (`push-before-poll`).
+  const displayValues = new ValueFeed({ read: async () => { const state = await display.read(); return state.status === "ready" ? { status: state.status, revision: state.revision, values: state.values } : { status: state.status, revision: state.revision }; } });
+  serveFeed(server, displayFeed, displayValues);
+  let removeDisplayFeed: () => void = () => {};
+  try { const off = display.subscribe(() => void displayValues.changed()); removeDisplayFeed = () => { void off(); }; } catch { /* no settings subscription: the feed sends its first value only */ }
   // Pauses work at a provider's session limit; off until someone turns it on.
   const removeGuard = contributeGuard(server);
   // Moves a Claude transcript's history from before its last compaction into a backup; off unless turned on.
@@ -312,7 +319,7 @@ export default function contribute(host: PluginServerContext) {
   // The recorder and governor register their timers in this shared lifecycle.
   // Paseo waits for this cleanup before stopping the plugin subprocess.
   // The held daemon connection closes last, after every feature that might still be using it.
-  return () => runTeardowns([removeSessionMcp, removeGuard, removeHistoryShed, removeReport, ...lifecycle.teardowns.splice(0), closeDaemon]);
+  return () => runTeardowns([removeDisplayFeed, removeSessionMcp, removeGuard, removeHistoryShed, removeReport, ...lifecycle.teardowns.splice(0), closeDaemon]);
 }
 
 /**

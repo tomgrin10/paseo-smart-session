@@ -1,7 +1,8 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Text } from "react-native";
-import { displayPreferences, displayRpc } from "../shared/display";
+import { displayFeed, displayPreferences, displayRpc } from "../shared/display";
+import { openFeed } from "./feed";
 import { Chip, useNow } from "./kit";
 import { useLive, type Live } from "./live";
 import { OVERVIEW_SCREEN, sidebarTrailing } from "./overview";
@@ -17,7 +18,10 @@ export function broadcastDisplay(values: Display) {
   for (const listener of [...listeners]) listener(values);
 }
 
-/** The sidebar row, and the display preference poll that drives it and the pill. */
+/**
+ * The sidebar row, and the display preference read that drives it and the pill: pushed by the server on Paseo 0.17.1+
+ * (`smart-session.display.feed`), polled every 5 s only while there is no push (`push-before-poll`).
+ */
 export function contributeDisplay(client: PluginClientContext, live: Live) {
   function SmartSessionSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
     useLive(live);
@@ -46,25 +50,37 @@ export function contributeDisplay(client: PluginClientContext, live: Live) {
   let generation = 0;
   const update = (values: Display) => { generation += 1; sidebar.set(values.showSidebar); };
   listeners.add(update);
+  const apply = (result: { status: string; values?: unknown }) => {
+    if (result.status !== "ready") return;
+    const parsed = displayPreferences.schema.safeParse(result.values);
+    if (parsed.success) { sidebar.set(parsed.data.showSidebar); broadcastDisplay(parsed.data); }
+  };
   const refresh = async () => {
     if (disposed || pending) return;
     pending = true;
     const currentGeneration = generation;
     try {
       const result = await client.rpc(displayRpc.read, {});
-      if (!disposed && generation === currentGeneration && result.status === "ready") {
-        const parsed = displayPreferences.schema.safeParse(result.values);
-        if (parsed.success) { sidebar.set(parsed.data.showSidebar); broadcastDisplay(parsed.data); }
-      }
+      if (!disposed && generation === currentGeneration) apply(result);
     } catch {
       // Retain the last valid preference through temporary disconnects.
     } finally { pending = false; }
   };
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const poll = () => { if (!disposed && timer === null) timer = setInterval(() => void refresh(), 5000); };
+  const unpoll = () => { if (timer !== null) clearInterval(timer); timer = null; };
+  const feed = openFeed(client, displayFeed, {
+    event: (result) => { if (!disposed) apply(result); },
+    up: unpoll,
+    down: () => { void refresh(); poll(); },
+  });
+  // Until the feed is acknowledged (and on a host without one), read and poll as before.
   void refresh();
-  const timer = setInterval(() => void refresh(), 5000);
+  if (!feed?.live) poll();
   return () => {
     disposed = true;
-    clearInterval(timer);
+    feed?.stop();
+    unpoll();
     listeners.delete(update);
     sidebar.dispose();
   };

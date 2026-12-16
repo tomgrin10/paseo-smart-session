@@ -30,6 +30,7 @@ import {
   moveNowRpc,
   runtimeRpc,
   setProtectionRpc,
+  statusFeed,
   statusRpc,
   type Governor,
 } from "../../shared/guard/contracts.ts";
@@ -55,6 +56,7 @@ import { limitNotice, turnRows, type TurnRow } from "../../shared/guard/limit-no
 import { pluginCaller, PluginUnreachableError, type CallPlugin } from "../call-plugin/index.ts";
 import { AttentionReporter } from "../call-plugin/attention.ts";
 import { guardAttentionItems } from "../../shared/guard/attention.ts";
+import { ValueFeed, serveFeed } from "../feed.ts";
 
 /** How many timeline rows to read back for a finished turn's limit notice (as ZeroSub). */
 const NOTICE_ROWS = 40;
@@ -310,6 +312,7 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
       }
       current = null;
       if (stopped) return;
+      statusChanged();
       if (again) {
         again = false;
         void refresh();
@@ -341,10 +344,11 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   const afterAction = () => {
     void engine.deliverTimeline();
     void labels.refresh();
+    statusChanged();
   };
 
-  server.handle(statusRpc, async (_, context) => {
-    runtime = context.paseo;
+  /** `statusRpc`'s answer, also what the status feed pushes. */
+  const readStatus = async () => {
     const policy = await readPolicyOrDefaults();
     let state = emptyState();
     let stateError: string | null = null;
@@ -366,7 +370,17 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
       policy,
       providers: providerRows(policy),
     };
+  };
+  server.handle(statusRpc, async (_, context) => {
+    runtime = context.paseo;
+    return readStatus();
   });
+  // Paseo 0.17.1+: the same answer pushed when it changes (after each pass and each action), so the pill, the sidebar
+  // row and the chat card follow a pause at once with no client poll (`push-before-poll`). `checkedAt` moves every
+  // pass and nothing draws it, so it alone pushes nothing. An older host refuses the feed and its clients keep polling.
+  const statusValues = new ValueFeed({ read: readStatus, key: ({ checkedAt: _checkedAt, ...rest }) => JSON.stringify(rest) });
+  serveFeed(server, statusFeed, statusValues);
+  const statusChanged = () => void statusValues.changed();
 
   server.handle(agentStatusRpc, async ({ agentId }) => {
     const policy = await readPolicyOrDefaults();

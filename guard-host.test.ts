@@ -67,6 +67,10 @@ async function host(t: { after(fn: () => Promise<void>): void }, values: Record<
   const status = async () => (await rpc("status")) as { governor: string; standalone: boolean | null; error: string | null; pauses: unknown[] };
   return {
     home, rpc, status, stop,
+    /** A client's subscription to one of the guard's feeds, as the host would serve it. */
+    subscribe(name: string, push: (event: unknown) => void, signal: AbortSignal) {
+      return handlers.get(`smart-session.guard.${name}`)!({}, { paseo: {}, push: async (event: unknown) => { push(event); }, signal } as never) as () => void;
+    },
     dir,
     /** A settings save, as the host would announce it. */
     save(patch: Record<string, unknown>) { document = { ...document, ...patch }; for (const listener of listeners) listener(); },
@@ -211,4 +215,26 @@ test("a deferring plugin's teardown leaves the other governor's suspended worker
   await h.stop();
   assert.equal(await readFile(join(h.dir, "state.json"), "utf8"), saved, "only the owner may release or rewrite a pause");
   await standalone();
+});
+
+test("push-before-poll: the status feed pushes every change a pass or an action makes, and nothing else", async t => {
+  const h = await host(t);
+  const events: { governor: string; overrides: Record<string, boolean>; checkedAt: string | null }[] = [];
+  const subscriber = new AbortController();
+  h.subscribe("status-feed", event => events.push(event as (typeof events)[number]), subscriber.signal);
+  await until(async () => events.at(-1)?.governor === "off", "a new subscriber gets the current value");
+  h.save({ enabled: true });
+  await until(async () => events.at(-1)?.governor === "active", "turning it on is pushed");
+  await h.rpc("protection", { agentId: "a", enabled: false });
+  await until(async () => events.at(-1)?.overrides.a === false, "an action is pushed");
+  const settled = events.length;
+  // Passes that only move `checkedAt` push nothing.
+  h.poke();
+  await until(async () => (await h.status()).governor === "active", "another pass ran");
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(events.length, settled);
+  subscriber.abort();
+  await h.rpc("protection", { agentId: "a", enabled: null });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(events.length, settled, "a released subscriber gets nothing more");
 });
