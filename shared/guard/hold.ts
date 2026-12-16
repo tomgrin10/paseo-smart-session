@@ -69,6 +69,33 @@ export function freezesIdle(provider: string): boolean {
 }
 
 /**
+ * Whether the session is waiting on background work it left running (a test run, a harness slot, a
+ * watcher): Paseo's `backgroundWork` count (heartbeats never count as running), else the `Stop` hook's
+ * record that its last turn ended with background tasks (`hooks`), for a daemon that predates the count.
+ */
+export function waitsOnBackground(agent: Pick<Agent, "backgroundWork">, endedWithTasks: boolean): boolean {
+  const work = agent.backgroundWork;
+  if (!work) return endedWithTasks;
+  const running = work.runningCount ?? Math.max(0, work.count - (work.heartbeatCount ?? 0));
+  return running > 0;
+}
+
+/**
+ * Invariant (`idle-jobs-run`, Tom 2026-12-16): Session Guard never freezes a session's background work.
+ * Background jobs use no model quota, and frozen ones block what they hold (harness slots, ports, locks)
+ * and keep the session from moving (ZeroSub waits for them), so a session at the limit that is waiting
+ * on background work is held in the foreground: its jobs keep running, only its next turn is held, and
+ * ZeroSub can move it once they end. Freezing stays only for what spends quota while it runs: native
+ * subagents (`nativeBackground`), which only a freeze stops; a running turn without jobs; and an idle
+ * Claude session without jobs (a message sent into it waits in the stopped CLI).
+ */
+export function freezes(input: { provider: string; kind: "interrupt" | "quota" | "background" | "idle"; jobs: boolean; nativeBackground: boolean }): boolean {
+  if (input.nativeBackground) return true;
+  if (input.jobs) return false;
+  return input.kind !== "idle" || freezesIdle(input.provider);
+}
+
+/**
  * How long the guard leaves a session ZeroSub can move to another account with room before
  * holding it as usual. ZeroSub moves a full account's idle agents as soon as its reading
  * finds it full (the same reading the guard acts on) and looks again every minute, a few
@@ -228,3 +255,25 @@ export function moveWaitLine(pause: Pick<Pause, "moveWait">, now: number, moment
         : "";
   return `Moves once ${its} ${ends}${reason}`;
 }
+
+/**
+ * Invariant (`move-now-says-what-happened`): Move now and `guard_move_now` say what actually happened,
+ * never a contradiction. Root cause (2026-12-16): Move now thawed a frozen hold, then found no account to
+ * ask for (ZeroSub had recorded the limit on the session's own account) and said "ZeroSub didn't answer.
+ * Try again."; ZeroSub moved the thawed session by itself a second later, and the retry said "Session Guard
+ * isn't holding that session". Every answer is one of these outcomes, with the line people and agents read.
+ */
+export type MoveNowOutcome = "moved" | "already" | "pending" | "held" | "not-held";
+export interface MoveNowResult { outcome: MoveNowOutcome; detail: string }
+
+/** Why a session is no longer held, for Move now on a hold that already ended: when, and how. */
+export function holdEndedLine(pause: Pick<Pause, "phase" | "settledAt" | "note"> | null, moment: (iso: string) => string): string {
+  if (pause === null) return "Session Guard hasn't held that session, so there is nothing to move.";
+  const when = pause.settledAt ? ` at ${moment(pause.settledAt)}` : "";
+  const how = pause.note?.trim() || (pause.phase === "resumed" ? "it continued." : "it was released.");
+  return `Session Guard isn't holding that session any more: its hold ended${when}. ${how.charAt(0).toUpperCase()}${how.slice(1)}`;
+}
+
+/** The note a hold that ended because the session can run again keeps: moved, or its own account has room. */
+export const ENDED_MOVED = "ZeroSub moved it to an account with room.";
+export const ENDED_ROOM = "Its account has room again.";

@@ -20,7 +20,7 @@ import {
   isPending, protects, resetReady, sessionWindow, timestamp, usedPct,
   type Agent, type Pause, type Policy, type State, type Usage,
 } from "../../shared/guard/policy.ts";
-import { continuationText, continuesAtReset, freezesIdle, heldUntil, holdKind, messageArrived, messageWaiting, moveWaitPlan, ZEROSUB_MOVE_GRACE_MS, zerosubCanMove, ZeroSubMoves } from "../../shared/guard/hold.ts";
+import { continuationText, continuesAtReset, ENDED_MOVED, ENDED_ROOM, freezes, heldUntil, holdEndedLine, holdKind, waitsOnBackground, type MoveNowResult, messageArrived, messageWaiting, moveWaitPlan, ZEROSUB_MOVE_GRACE_MS, zerosubCanMove, ZeroSubMoves } from "../../shared/guard/hold.ts";
 import type { BackgroundJob, MoveWait } from "../../shared/guard/policy.ts";
 
 import { ASK_AGAIN_MS, moveAskDue, moveTrace, readMoveReply, type MoveAnswer, type MoveAsk } from "../../shared/guard/move-reply.ts";
@@ -69,6 +69,12 @@ export class Engine {
    */
   zerosubPluginId: () => Promise<string | null> = async () => null;
   /**
+   * The `Stop` hook's record that the session's last turn ended with background tasks still running
+   * (`server/hooklib/turn-end.mjs`): the fallback `waitsOnBackground` reads on a daemon whose listing
+   * has no `backgroundWork`. The host sets it.
+   */
+  endedWithTasks: (agentId: string) => boolean = () => false;
+  /**
    * The guard's last question to ZeroSub about each agent's move and its answer (`moveAskDue`): it asks
    * again when that answer says it can work later, bounded so it never spins (`move-contract`).
    */
@@ -92,7 +98,9 @@ export class Engine {
   private async askMove(client: GuardClient, agentId: string, provider: string, options: { stop?: boolean } = {}): Promise<MoveAnswer | null> {
     const accounts = this.accounts;
     if (!accounts || !client.invokePluginRpc || !zerosubCanMove(provider)) return null;
-    const target = accounts.moveTarget(agentId, provider);
+    // A person's Move now (`stop`) asks even while ZeroSub has recorded the limit on the own account: its
+    // own mover waits for background work, and stopping that work is the move it doesn't make by itself.
+    const target = options.stop ? accounts.roomTarget(agentId, provider) : accounts.moveTarget(agentId, provider);
     if (!target) return null;
     // ZeroSub 1.31+ queues nothing on `waiting`: the guard asks again when the turn or the work ends,
     // by `moveAskDue`. An older ZeroSub keeps today's cadence; asking it again is the same move.
@@ -482,40 +490,64 @@ export class Engine {
   }
   /**
    * Move now, from the page or an agent: stop the held session's background work and move it to an
-   * account with room at once, where it continues (`held-background-work`). Refused, saying why, when
-   * ZeroSub can't (no account with room, a session pinned to its account, a ZeroSub without the option).
+   * account with room at once, where it continues (`held-background-work`). It says what actually
+   * happened (`move-now-says-what-happened`): moved, moving, still held and why (thawed or not), or that
+   * the hold already ended and how. Never throws for an answer it can give.
    */
-  async moveNow(agentId: string, pauseId: string): Promise<{ outcome: string; detail: string | null }> {
+  async moveNow(agentId: string, pauseId: string, moment: (iso: string) => string = (iso) => iso): Promise<MoveNowResult> {
     return this.exclusive(async () => {
       const state = await this.store.read();
       const policy = await this.policy();
-      const pause = state.pauses.find(p => p.id === pauseId && p.agentId === agentId);
-      if (!pause || !isPending(pause)) throw new Error("That session isn't held any more.");
-      if (pause.phase !== "waiting") throw new Error("Check this session before moving it.");
+      const pause = state.pauses.find(p => p.id === pauseId && p.agentId === agentId)
+        ?? [...state.pauses].reverse().find(p => p.agentId === agentId) ?? null;
+      if (!pause || !isPending(pause)) {
+        const ended = pause && !isPending(pause) ? pause : null;
+        const pending = state.pauses.find(p => p.agentId === agentId && isPending(p));
+        if (pending) return { outcome: "held", detail: "That hold ended, but a newer one holds the session now. Try Move now again." };
+        return { outcome: "not-held", detail: holdEndedLine(ended, moment) };
+      }
+      const until = heldUntil(pause);
+      const holdLine = until ? `It stays held until ${moment(until)}, or until an account has room.` : "It stays held until an account has room.";
+      if (pause.phase !== "waiting") return { outcome: "held", detail: "It changed while held. Check the session before moving it." };
       const accounts = this.accounts;
-      if (!accounts || !zerosubCanMove(pause.provider) || !accounts.failsOver(agentId, pause.provider)) throw new Error("No other account has room for it now.");
-      if (this.zerosubStopsWork === false) throw new Error("The installed ZeroSub can't stop background work to move a session. Update ZeroSub, or wait for the work to end.");
+      if (!accounts || !zerosubCanMove(pause.provider) || !accounts.failsOver(agentId, pause.provider)) {
+        return { outcome: "held", detail: `Not moved: no other account has room for it now. ${holdLine}` };
+      }
+      if (this.zerosubStopsWork === false) {
+        return { outcome: "held", detail: `Not moved: the installed ZeroSub can't stop background work to move a session. Update ZeroSub, or wait for the work to end. ${holdLine}` };
+      }
       return this.connect(async client => {
         const latest = (await client.fetchAgent(agentId))?.agent;
-        if (!latest || latest.archivedAt || latest.status === "closed" || latest.provider !== pause.provider) throw new Error("The session changed. Check it before moving it.");
+        if (!latest || latest.archivedAt || latest.status === "closed" || latest.provider !== pause.provider) {
+          return { outcome: "held" as const, detail: "Not moved: the session changed. Check it before moving it." };
+        }
+        let thawed = false;
         if (pause.suspension) {
           // A frozen process can't be reopened elsewhere: thaw it and stop its turn first, as Resume now does.
-          await this.processes!.resume(pause.suspension); delete pause.suspension;
+          await this.processes!.resume(pause.suspension); delete pause.suspension; thawed = true;
           if (latest.status === "running") {
-            try { await client.cancelAgent(agentId); } catch { throw new Error("Could not stop the session to move it. Try again."); }
+            try { await client.cancelAgent(agentId); }
+            catch {
+              await this.save(state);
+              return { outcome: "held" as const, detail: "Not moved: Session Guard unfroze it but couldn't stop its turn. Try Move now again." };
+            }
           }
         }
-        this.trace(`move-now ${agentId} pause ${short(pause.id)}`);
+        this.trace(`move-now ${agentId} pause ${short(pause.id)}${thawed ? " thawed" : ""}`);
         this.moving.set(pause.id, this.now());
         const reply = await this.askMove(client, agentId, pause.provider, { stop: true });
         this.noteMoveReply(pause, reply, state, policy);
         await this.save(state);
-        if (!reply) throw new Error("ZeroSub didn't answer. Try again.");
-        if (reply.outcome === "moved" || reply.outcome === "already") return { outcome: reply.outcome, detail: null };
-        if (reply.outcome === "pending") return { outcome: "pending", detail: "It's still moving. Its chat says when it lands." };
-        if (reply.reason === "landed_elsewhere") throw new Error("ZeroSub reopened it, but on another account than the one with room. Check the session.");
-        if (reply.outcome === "waiting" && reply.waitingFor === undefined) throw new Error("The installed ZeroSub can't stop background work to move a session. Update ZeroSub, or wait for the work to end.");
-        throw new Error(reply.detail ?? "ZeroSub couldn't move it now.");
+        const thawLine = thawed ? " Session Guard unfroze it, so its background jobs run again and only its next turn is held." : "";
+        if (!reply) return { outcome: "held" as const, detail: `Not moved: ZeroSub didn't answer.${thawLine} ZeroSub moves it on its own once it can; Move now again to retry.` };
+        if (reply.outcome === "moved") return { outcome: "moved" as const, detail: "Moved to an account with room; its background jobs were stopped and it is told which, and it continues there." };
+        if (reply.outcome === "already") return { outcome: "already" as const, detail: "It already runs on an account with room; it continues there." };
+        if (reply.outcome === "pending") return { outcome: "pending" as const, detail: "It's moving to an account with room now. Its chat says when it lands." };
+        if (reply.reason === "landed_elsewhere") return { outcome: "held" as const, detail: "ZeroSub reopened it, but on another account than the one with room. Check the session." };
+        if (reply.outcome === "waiting" && reply.waitingFor === undefined) {
+          return { outcome: "held" as const, detail: `Not moved: the installed ZeroSub can't stop background work to move a session. Update ZeroSub, or wait for the work to end.${thawLine} ${holdLine}` };
+        }
+        return { outcome: "held" as const, detail: `Not moved: ${reply.detail ?? "ZeroSub couldn't move it now."}${thawLine} ${holdLine}` };
       });
     });
   }
@@ -759,6 +791,18 @@ export class Engine {
           delete pause.idle; pause.note = null;
           await this.save(state);
         }
+        if (pause.suspension && !pause.demo && waitsOnBackground(agent, this.endedWithTasks(agent.id)) && !await nativeRunning(agent.id)) {
+          // Invariant (`idle-jobs-run`): a frozen session found waiting on background work (a hold from
+          // before this rule, or work the listing reported late) is thawed and held in the foreground: its
+          // jobs run on, a turn in it is stopped, and ZeroSub can move it once they end.
+          await this.processes!.resume(pause.suspension); delete pause.suspension; pause.jobsRun = true;
+          if (agent.status === "running") {
+            try { await client.cancelAgent(pause.agentId); }
+            catch { this.error = "Session Guard could not stop a turn in a held session. It will retry automatically."; }
+          }
+          this.trace(`thawed ${pause.agentId} pause ${short(pause.id)}: waiting on background work, held in the foreground`);
+          await this.save(state);
+        }
         const manualMove = this.resumeOnMove.get(pause.id);
         if (manualMove !== undefined && !ready(pause) && this.now() - manualMove >= ZEROSUB_MOVE_GRACE_MS) {
           // ZeroSub didn't move it: Resume now, where it is, as it always did.
@@ -771,6 +815,9 @@ export class Engine {
         }
         // Readings change which account is back soonest: the hold says so as they come in.
         if (!pause.demo && !pause.manualResume && !pause.wasQuotaFailure && accounts && showNextRoom(pause, accounts)) changed = true;
+        // Whether Move now has somewhere to go: the page and `guard_move_now` offer it then.
+        const room = !!accounts && zerosubCanMove(pause.provider) && accounts.failsOver(pause.agentId, pause.provider);
+        if (!!pause.roomElsewhere !== room) { if (room) pause.roomElsewhere = true; else delete pause.roomElsewhere; changed = true; }
         if (!pause.demo && !pause.manualResume && manualMove === undefined && accounts) {
           if (pause.wasQuotaFailure && !pause.suspension && accounts.continuedElsewhere(pause.agentId)) {
             // ZeroSub carried this Codex task on in another tab; continuing here too would run it twice.
@@ -799,6 +846,13 @@ export class Engine {
             }
             if (!this.moving.has(pause.id)) this.moving.set(pause.id, this.now());
             if (this.noteMoveReply(pause, await this.askMove(client, pause.agentId, pause.provider), state, policy)) changed = true;
+          } else if (pause.jobsRun && pause.idle && !pause.suspension && !pause.wasQuotaFailure && !pause.stoppedByUser && room) {
+            // `idle-jobs-run`: its jobs run on, so it moves when they end. Ask again as `moveAskDue` paces it
+            // (each minute while ZeroSub waits for background work); never with work stopped.
+            const answer = await this.askMove(client, pause.agentId, pause.provider);
+            if (answer && ["moved", "already", "pending"].includes(answer.outcome)) {
+              await this.cancel(pause, "ZeroSub is moving this session to an account with room, so it isn't held."); changed = true; continue;
+            }
           }
           if (await this.moveHeld(client, state, policy, pause, agent, ready(pause))) changed = true;
         }
@@ -857,7 +911,8 @@ export class Engine {
           // Nothing was interrupted, so the reset just lets go, with no message, whatever
           // automatic continuation says.
           if (!ready(pause)) continue;
-          pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString(); pause.note = null;
+          pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString();
+          pause.note = accounts && accounts.movedSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!) ? ENDED_MOVED : ENDED_ROOM;
           if (manualMove !== undefined) { state.overrides[pause.agentId] = false; pause.manualResume = true; }
           this.trace(`resumed ${pause.agentId} pause ${short(pause.id)} idle hold let go${manualMove !== undefined ? " after Resume now" : ""}`);
           await this.save(state); continue;
@@ -920,7 +975,10 @@ export class Engine {
         const fetchedAt = timestamp(provider?.fetchedAt ?? own.fetchedAt);
         const windowEnd = timestamp(window.resetsAt);
         if (windowEnd !== null && windowEnd <= this.now() && (fetchedAt === null || fetchedAt <= windowEnd)) continue;
-        const hasBackground = nativeEnabled && agent.status !== "running" && await nativeRunning(agent.id);
+        // Invariant (`idle-jobs-run`): background work the session waits on is never frozen.
+        const jobs = waitsOnBackground(agent, this.endedWithTasks(agent.id));
+        const subagents = nativeEnabled && (agent.status !== "running" || jobs) && await nativeRunning(agent.id);
+        const hasBackground = agent.status !== "running" && subagents;
         // Idle sessions are held too: a message sent into one must wait for the reset.
         const kind = holdKind(agent, quotaFailed, hasBackground);
         if (kind === null) continue;
@@ -937,7 +995,8 @@ export class Engine {
           latest.activeTurn?.turnId !== agent.activeTurn?.turnId) continue;
         if (this.stopped) return;
         let suspension: Pause["suspension"];
-        if (!moving && nativeEnabled && (!quotaFailed || hasBackground) && (!idle || freezesIdle(agent.provider))) {
+        const freeze = freezes({ provider: agent.provider, kind, jobs, nativeBackground: subagents });
+        if (!moving && nativeEnabled && (!quotaFailed || hasBackground) && freeze) {
           if (!client.getDaemonStatus) throw new Error("Daemon process identity is unavailable.");
           daemonPid ??= (await client.getDaemonStatus()).pid;
           suspension = await this.processes!.discover(latest, daemonPid) ?? undefined;
@@ -958,10 +1017,14 @@ export class Engine {
           wasQuotaFailure: quotaFailed, daemonIdentity: currentDaemon, ...(idle ? { idle: true } : {}),
           ...(accounts?.accountId(agent.id, agent.provider) ? { accountId: accounts.accountId(agent.id, agent.provider)! } : {}),
           ...(suspension ? { suspension } : {}),
+          ...(jobs && !suspension ? { jobsRun: true } : {}),
         };
+        const limitWindow = accounts?.limitWindow(agent.id, agent.provider);
+        if (limitWindow && limitWindow !== window.id) pause.limitWindow = limitWindow;
         if (accounts && !quotaFailed) showNextRoom(pause, accounts);
+        if (accounts && zerosubCanMove(agent.provider) && accounts.failsOver(agent.id, agent.provider)) pause.roomElsewhere = true;
         state.pauses.push(pause);
-        this.trace(`hold ${agent.id} pause ${short(pause.id)} kind=${kind} frozen=${suspension ? "yes" : "no"} override=${protectionWord(state.overrides[agent.id])} ${usedPct(window) ?? "?"}% resets ${pause.anchorResetsAt ?? "unknown"}${moving ? " zerosub=moving" : ""}${pause.nextRoomAt ? ` shows ${pause.nextRoomAt} (${pause.resetAccount})` : ""}`);
+        this.trace(`hold ${agent.id} pause ${short(pause.id)} kind=${kind} frozen=${suspension ? "yes" : "no"}${jobs ? " jobs=run" : ""}${pause.limitWindow ? ` limit=${pause.limitWindow}` : ""} override=${protectionWord(state.overrides[agent.id])} ${usedPct(window) ?? "?"}% resets ${pause.anchorResetsAt ?? "unknown"}${moving ? " zerosub=moving" : ""}${pause.nextRoomAt ? ` shows ${pause.nextRoomAt} (${pause.resetAccount})` : ""}`);
         if (moving) this.moving.set(pause.id, this.now());
         await this.save(state);
         if (quotaFailed) this.quotaFailures.delete(agent.id);

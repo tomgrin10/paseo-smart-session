@@ -596,6 +596,37 @@
   repeat ask is the same move, with no second pin, switch-guard count or row) keeps today's cadence. Root cause
   (2026-11-25): ZeroSub's reviewed contract stopped queueing, so a held session the guard thought "moves when the
   turn ends" would have stayed put. Tests: "move-contract" in `guard-zerosub-limits.test.ts`.
+- **Invariant (`idle-jobs-run`): Session Guard never freezes background work a session is waiting on.** Background jobs
+  use no model quota; frozen ones block what they hold (harness slots, ports, locks) and keep the session from moving,
+  because ZeroSub waits for a session's jobs before it reloads it. Root cause (2026-12-16): an account's weekly window
+  reached 100%, ZeroSub moved its idle sessions off it except two waiting on jobs, and after the 2-minute grace the guard
+  held those two as `idle` and SIGSTOPped their whole tree (`freezesIdle`), jobs included. The jobs never ended, so
+  ZeroSub never moved them; `moveHeld` skips frozen and idle holds and `askMove` has no target while ZeroSub records the
+  limit on the own account, so they sat frozen for hours of a day-long wait while other accounts had room. Now `freezes`
+  (`shared/guard/hold.ts`) decides: a session `waitsOnBackground` (Paseo's `backgroundWork` running count, heartbeats
+  apart; else the Stop hook's `turn-ends` record via `Engine.endedWithTasks`) is held in the foreground (`jobsRun`): an
+  idle one only for its next turn, a running one interrupted, never frozen; only native subagents, which spend quota,
+  still freeze. A frozen hold whose session is found waiting on jobs is thawed and kept in the foreground. While another
+  account has room the guard asks ZeroSub again as `moveAskDue` paces it, so the session moves once its jobs end; the turn
+  a finished job starts on the full account is interrupted and continues where it moved. Decision: hold the next turn
+  rather than move at once, because a move needs a reload that ends the jobs. Tests: "idle-jobs-run" in
+  `guard-zerosub-limits.test.ts`.
+- **Invariant (`hold-says-why`): a hold says what holds it and until when, never a silent idle.** `heldLine`
+  (`shared/guard/presentation.ts`): "Held until <time>, account at its weekly limit", then "its background jobs keep
+  running" and "another account has room: Move now moves it there", on the page row, the workspace row badge's full
+  sentence and the pill's title. `limitWindow` names the window that actually put the account at its limit: ZeroSub
+  records a weekly limit on the account and `withOut` shows the session window full until it ends, so `windowId` says
+  `five_hour` while the reset is the weekly one (a "five_hour" hold with a reset days away). `nextRoomAt` stays null while
+  another account has room now: that is a move, not a reset to wait for, and `roomElsewhere` says so. Move now is offered
+  for every hold with `roomElsewhere`, not only a `moveWait`.
+- **Invariant (`move-now-says-what-happened`): Move now and `guard_move_now` never contradict what happened.** `moveNow`
+  returns `{outcome: moved|already|pending|held|not-held, detail}` and never throws for an answer it can give: a
+  thawed session says so, a hold that ended says when and how (`holdEndedLine`, from the pause's `note`: `ENDED_MOVED`
+  or `ENDED_ROOM` on an idle hold let go), the agent tool passes the latest pause so the guard can say it. A person's Move
+  now asks ZeroSub for `roomTarget` even while ZeroSub records the limit on the own account (its own mover waits for the
+  jobs; stopping them is the one move it doesn't make by itself). Root cause (2026-12-16): Move now thawed a frozen hold,
+  found no target, said "ZeroSub didn't answer. Try again."; ZeroSub moved it a second later and the retry said "isn't
+  holding". Tests: "move-now-says-what-happened" in `guard-zerosub-limits.test.ts`.
 - **Row badges (`row-badges`, Paseo 0.17.1+).** `client/row-badges.tsx` registers two `addWorkspaceRowBadgeItem` items,
   `held` (icon `Pause`) and `account` (icon `UserRound`); their words are pure in `shared/guard/row-badge.ts`
   (`row-badge.test.ts`). Held: pending pauses this process governs, by the agent's workspace (host state on 0.20+,

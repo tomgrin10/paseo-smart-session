@@ -19,7 +19,8 @@ import { PolicySchema, type Agent, type Pause, type Policy, type Usage } from ".
 import { accountView, parseZeroSub } from "./shared/guard/zerosub.ts";
 import { limitNotice, turnRows } from "./shared/guard/limit-notice.ts";
 import * as hold from "./shared/guard/hold.ts";
-import { heldUntil, ZEROSUB_MOVE_GRACE_MS, ZeroSubMoves } from "./shared/guard/hold.ts";
+import { ENDED_MOVED, heldUntil, waitsOnBackground, ZEROSUB_MOVE_GRACE_MS, ZeroSubMoves } from "./shared/guard/hold.ts";
+import { heldLine, limitWord } from "./shared/guard/presentation.ts";
 import { promptCard } from "./shared/chat.ts";
 import { moveAskDue, readMoveReply } from "./shared/guard/move-reply.ts";
 import type { GuardClient } from "./server/guard/client.ts";
@@ -105,7 +106,7 @@ function nativeControl() {
   return { calls, controller };
 }
 
-async function fixture(t: { after(fn: () => Promise<void>): void }, options: { zerosub?: ZeroSub | null; provider?: string; native?: boolean; policy?: Partial<Policy>; paseoPct?: number; rpc?: (method: string, input: any) => Promise<unknown> } = {}) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, options: { zerosub?: ZeroSub | null; provider?: string; native?: boolean; policy?: Partial<Policy>; paseoPct?: number; rpc?: (method: string, input: any) => Promise<unknown>; subagents?: () => boolean } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "guard-zerosub-limits-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new Store(dir);
@@ -128,7 +129,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, options: { z
     cancelAgent: async () => { log.push("guard:interrupt"); agent.status = "idle"; agent.activeTurn = null; },
     sendMessage: async (_id, text, opts) => { log.push(`guard:continue:${opts?.messageId}`); sent.push(text); userTurn("c"); },
     getDaemonStatus: async () => ({ pid: 9001 }),
-    listProviderSubagents: async () => ({ subagents: [] }),
+    listProviderSubagents: async () => ({ subagents: options.subagents?.() ? [{ status: "running" }] : [] }),
     ...(options.rpc ? { invokePluginRpc: async (plugin: string, method: string, input: unknown) => { log.push(`rpc:${plugin}:${method}:${JSON.stringify(input)}`); return options.rpc!(method, input); } } : {}),
   };
   let turns = 0;
@@ -1031,7 +1032,9 @@ test("held-background-work: Move now stops the work and moves the session at onc
   const { f, zerosub, tickAt } = await heldWithJobs(t);
   await tickAt(T0);
   const [pause] = await f.pauses();
-  assert.deepEqual(await f.engine.moveNow("x", pause!.id), { outcome: "moved", detail: null });
+  const result = await f.engine.moveNow("x", pause!.id);
+  assert.equal(result.outcome, "moved");
+  assert.match(result.detail, /^Moved to an account with room/);
   assert.deepEqual(zerosub.calls.at(-1), { stop: true });
   await tickAt(T0 + MIN);
   assert.match(f.sent[0]!, /"Run the test suite" \(shell\)/);
@@ -1051,7 +1054,9 @@ test("held-background-work: a ZeroSub without the option waits for the work, say
   for (const at of [T0 + 10 * MIN, T0 + 20 * MIN]) { f.at(at); heldOnA(f.zs, at); await f.engine.tick(); }
   assert.ok(asked <= 3, "an older ZeroSub is asked once per grace at most");
   assert.equal(f.zs.sessions.x, "claude-a");
-  await assert.rejects(f.engine.moveNow("x", pause!.id), /can't stop background work/);
+  const result = await f.engine.moveNow("x", pause!.id);
+  assert.equal(result.outcome, "held");
+  assert.match(result.detail, /^Not moved: the installed ZeroSub can't stop background work/);
 });
 
 test("held-background-work: the continuation names stopped jobs without their secrets", () => {
@@ -1158,7 +1163,9 @@ test("move-contract: a move that landed on another account is never shown as mov
   heldOnA(f.zs, T0);
   await f.engine.tick();
   const [pause] = await f.pauses();
-  await assert.rejects(f.engine.moveNow("x", pause!.id), /another account than the one with room/);
+  const result = await f.engine.moveNow("x", pause!.id);
+  assert.equal(result.outcome, "held");
+  assert.match(result.detail, /another account than the one with room/);
   assert.equal(f.zs.sessions.x, "claude-a", "the stand-in moved nothing for a reply that isn't `moved` to the target");
   const asked = zerosub.calls.length;
   for (let at = T0 + 15_000; at < T0 + 9 * MIN; at += 15_000) { f.at(at); heldOnA(f.zs, at); await f.engine.tick(); }
@@ -1213,3 +1220,188 @@ test("move-contract: replies are read one way, the reviewed contract and an olde
   assert.equal(moveAskDue(legacy, { now: T0 + 1, target: "claude-a", turnRunning: false, legacyEvery: MIN }), true, "another target is a new question");
 });
 const pick = (a: ReturnType<typeof readMoveReply>) => a && { outcome: a.outcome, reason: a.reason, retryable: a.retryable, reasons: a.reasons };
+
+// --------------------------------------------------------------------------- idle-jobs-run (Tom, 2026-12-16)
+
+/**
+ * The 2026-12-16 case, with invented ids and numbers: account A's weekly window at 100% (ZeroSub records the
+ * limit until the weekly reset, a day out) while its 5-hour window has room; B has room. ZeroSub moved A's
+ * idle sessions off it, except the two waiting on background jobs (a reload would end them). The guard held
+ * those two after the grace and froze their whole process tree, jobs included: the jobs never ended, so
+ * ZeroSub never moved them, and they sat frozen until a person pressed Move now hours later.
+ */
+const WEEKLY_RESET = T0 + 30 * HOUR;
+function weeklyOutOnA(zs: ZeroSub, at = T0) {
+  zs.read("claude-a", { at, fiveHour: 26, fiveResets: T0 + 40 * MIN, weekly: 100, weeklyResets: WEEKLY_RESET });
+  zs.markLimited("claude-a", WEEKLY_RESET);
+  zs.read("claude-b", { at, fiveHour: 6, fiveResets: T0 + 5 * HOUR, weekly: 30 });
+}
+async function idleWithJobs(t: Parameters<typeof fixture>[0], opts: Parameters<typeof fixture>[1] = {}) {
+  const f = await fixture(t, { native: true, ...opts });
+  f.zs.sessions.x = "claude-a";
+  weeklyOutOnA(f.zs);
+  f.agent.status = "idle"; f.agent.activeTurn = null;
+  f.agent.backgroundWork = { count: 1, runningCount: 1 };
+  const tickAt = async (ms: number) => { f.at(ms); weeklyOutOnA(f.zs, ms); await f.engine.tick(); };
+  return { f, tickAt };
+}
+
+test("idle-jobs-run invariant: an idle session waiting on background jobs is never frozen; only its next turn is held, and it moves once they end", async t => {
+  const { f, tickAt } = await idleWithJobs(t);
+  await tickAt(T0);
+  assert.deepEqual(await f.pauses(), [], "ZeroSub's grace first");
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  const [pause] = await f.pauses();
+  assert.deepEqual(f.native.calls.frozen, [], "its jobs (and the shell they run in) keep running");
+  assert.equal(pause!.phase, "waiting");
+  assert.equal(pause!.idle, true);
+  assert.equal(pause!.suspension, undefined);
+  assert.equal(pause!.jobsRun, true);
+  assert.equal(pause!.roomElsewhere, true, "B has room: Move now is offered");
+  // Item 5: the hold anchors on the 5-hour window ZeroSub's weekly limit shows full, and says which limit it is.
+  assert.equal(pause!.windowId, "five_hour");
+  assert.equal(pause!.limitWindow, "weekly");
+  assert.equal(heldUntil(pause!), iso(WEEKLY_RESET));
+  assert.equal(heldLine(pause!, (at) => at), `Held until ${iso(WEEKLY_RESET)}, account at its weekly limit · its background jobs keep running · another account has room: Move now moves it there`);
+  for (let at = T0 + 5 * MIN; at <= T0 + 2 * HOUR; at += 30 * MIN) await tickAt(at);
+  assert.deepEqual(f.native.calls.frozen, [], "never frozen later either");
+  assert.deepEqual(f.log, [], "nothing interrupted, nothing sent");
+  // The job ends; ZeroSub's own mover moves the idle session off A within its minute.
+  f.agent.backgroundWork = { count: 0 };
+  f.zs.move("x", "claude-b", T0 + 2 * HOUR + 20_000);
+  await tickAt(T0 + 2 * HOUR + 30_000);
+  const [ended] = await f.pauses();
+  assert.equal(ended!.phase, "resumed", "the hold ends on B, long before A's weekly reset");
+  assert.equal(ended!.note, ENDED_MOVED);
+  assert.deepEqual(f.continuations(), [], "an idle hold has nothing to continue");
+});
+
+test("idle-jobs-run: the turn a finished job starts on the full account is stopped at once, and continues where ZeroSub moves it", async t => {
+  const { f, tickAt } = await idleWithJobs(t);
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  const [pause] = await f.pauses();
+  // Claude Code starts a turn when the job's result comes in.
+  f.agent.backgroundWork = { count: 0 };
+  f.agent.status = "running"; f.agent.activeTurn = { turnId: "job-done" };
+  await tickAt(T0 + 30 * MIN);
+  assert.deepEqual(f.log, ["guard:interrupt"], "it doesn't run on A's limit");
+  assert.equal((await f.pauses())[0]!.idle, undefined, "now there is work to continue");
+  f.zs.move("x", "claude-b", T0 + 31 * MIN);
+  await tickAt(T0 + 32 * MIN);
+  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.ok(f.sent[0]!.startsWith(MOVED_LEAD), "it says it moved, not that the window reset");
+});
+
+test("idle-jobs-run: a hold frozen before this rule is thawed and kept in the foreground", async t => {
+  const { f, tickAt } = await idleWithJobs(t);
+  delete f.agent.backgroundWork; // As the guard saw it before: no count read, so it froze.
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  assert.deepEqual(f.native.calls.frozen, [1234]);
+  f.agent.backgroundWork = { count: 2, runningCount: 2 };
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS + 15_000);
+  const [pause] = await f.pauses();
+  assert.deepEqual(f.native.calls.released, [1234], "thawed");
+  assert.equal(pause!.suspension, undefined);
+  assert.equal(pause!.phase, "waiting", "still held: its next turn waits");
+  assert.equal(pause!.jobsRun, true);
+  assert.deepEqual(f.log, [], "an idle session has no turn to stop");
+});
+
+test("idle-jobs-run: native subagents still freeze, because they spend quota", async t => {
+  const { f, tickAt } = await idleWithJobs(t, { subagents: () => true });
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  assert.deepEqual(f.native.calls.frozen, [1234]);
+  assert.equal((await f.pauses())[0]!.jobsRun, undefined);
+});
+
+test("idle-jobs-run: with no account with room, or without ZeroSub, jobs still run and a running turn is held in the foreground", async t => {
+  for (const status of ["idle", "running"] as const) {
+    const f = await fixture(t, { native: true });
+    f.zs.sessions.x = "claude-a";
+    bothFull(f.zs);
+    f.zs.sessions.x = "claude-a";
+    if (status === "idle") { f.agent.status = "idle"; f.agent.activeTurn = null; }
+    f.agent.backgroundWork = { count: 1 };
+    await f.engine.tick();
+    assert.deepEqual(f.native.calls.frozen, [], status);
+    assert.deepEqual(f.log, status === "running" ? ["guard:interrupt"] : [], `${status}: a running turn is interrupted, never frozen`);
+    assert.deepEqual((await f.pauses()).map(p => [p.phase, p.jobsRun]), [["waiting", true]]);
+  }
+  const f = await fixture(t, { native: true, zerosub: null, paseoPct: 100 });
+  f.agent.status = "idle"; f.agent.activeTurn = null;
+  f.agent.backgroundWork = { count: 1 };
+  await f.engine.tick();
+  assert.deepEqual(f.native.calls.frozen, [], "without ZeroSub too");
+});
+
+test("idle-jobs-run: on a daemon without the count, the Stop hook's record says the turn ended with background tasks", async t => {
+  const { f, tickAt } = await idleWithJobs(t);
+  delete f.agent.backgroundWork;
+  f.engine.endedWithTasks = (id) => id === "x";
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  assert.deepEqual(f.native.calls.frozen, []);
+  assert.equal((await f.pauses())[0]!.jobsRun, true);
+});
+
+test("idle-jobs-run: background work counts only while it runs; heartbeats never do", () => {
+  assert.equal(waitsOnBackground({ backgroundWork: { count: 1 } }, false), true);
+  assert.equal(waitsOnBackground({ backgroundWork: { count: 2, runningCount: 0 } }, true), false, "the daemon's count wins over the hook");
+  assert.equal(waitsOnBackground({ backgroundWork: { count: 1, heartbeatCount: 1 } }, false), false);
+  assert.equal(waitsOnBackground({}, true), true);
+  assert.equal(waitsOnBackground({}, false), false);
+});
+
+// --------------------------------------------------------------------------- move-now-says-what-happened (Tom, 2026-12-16)
+
+test("move-now-says-what-happened invariant: the 12-16 Move now on a frozen hold says it unfroze it and why it didn't move, then how the hold ended", async t => {
+  // The live sequence: a frozen idle hold on A (weekly limit recorded), ZeroSub not answering the ask.
+  const { f, tickAt } = await idleWithJobs(t);
+  delete f.agent.backgroundWork;
+  await tickAt(T0);
+  await tickAt(T0 + ZEROSUB_MOVE_GRACE_MS);
+  const [pause] = await f.pauses();
+  assert.ok(pause!.suspension, "frozen, as the old guard held it");
+  f.engine.zerosubPluginId = async () => null; // ZeroSub doesn't answer.
+  const first = await f.engine.moveNow("x", pause!.id, (at) => at);
+  assert.equal(first.outcome, "held");
+  assert.match(first.detail, /^Not moved: ZeroSub didn't answer\. Session Guard unfroze it, so its background jobs run again and only its next turn is held\./);
+  assert.deepEqual(f.native.calls.released, [1234]);
+  // ZeroSub's own mover then moves the thawed session, and the hold ends.
+  f.zs.move("x", "claude-b", T0 + 3 * MIN);
+  await tickAt(T0 + 3 * MIN + 10_000);
+  const second = await f.engine.moveNow("x", pause!.id, (at) => at);
+  assert.deepEqual(second, { outcome: "not-held", detail: `Session Guard isn't holding that session any more: its hold ended at ${iso(T0 + 3 * MIN + 10_000)}. ${ENDED_MOVED}` });
+  assert.deepEqual(await f.engine.moveNow("nobody", "nothing"), { outcome: "not-held", detail: "Session Guard hasn't held that session, so there is nothing to move." });
+});
+
+test("move-now-says-what-happened: Move now asks ZeroSub even while it records the limit on the session's own account", async t => {
+  const asked: unknown[] = [];
+  let f: Awaited<ReturnType<typeof fixture>>;
+  const rpc = async (_method: string, input: { agentId: string; accountId: string; stopBackgroundWork?: boolean }) => {
+    asked.push(input);
+    f.zs.move(input.agentId, input.accountId, f.now + 1_000);
+    return { outcome: "moved", detail: null, waitingFor: null, backgroundWork: [], stopped: [TEST_JOB], retryable: false, accountId: input.accountId };
+  };
+  ({ f } = await idleWithJobs(t, { rpc }));
+  f.engine.zerosubPluginId = async () => "zerosub";
+  for (const at of [T0, T0 + ZEROSUB_MOVE_GRACE_MS, T0 + 10 * MIN]) { f.at(at); weeklyOutOnA(f.zs, at); await f.engine.tick(); }
+  assert.deepEqual(asked, [], "ZeroSub moves a limited account's sessions itself: the guard doesn't ask unasked");
+  const [pause] = await f.pauses();
+  const result = await f.engine.moveNow("x", pause!.id);
+  assert.equal(result.outcome, "moved");
+  assert.deepEqual(asked, [{ agentId: "x", accountId: "claude-b", stopBackgroundWork: true }]);
+});
+
+test("hold-says-why: the line names the limit and what is still running", () => {
+  const base = { windowId: "five_hour", anchorResetsAt: iso(T0 + HOUR) } as const;
+  assert.equal(limitWord({ windowId: "five_hour" }), "session");
+  assert.equal(limitWord({ windowId: "five_hour", limitWindow: "weekly" }), "weekly");
+  assert.equal(limitWord({ windowId: "five_hour", limitWindow: "limit" }), "");
+  assert.equal(heldLine(base, (at) => at), `Held until ${iso(T0 + HOUR)}, account at its session limit`);
+  assert.equal(heldLine({ ...base, limitWindow: "limit", jobsRun: true }, (at) => at), `Held until ${iso(T0 + HOUR)}, account at its limit · its background jobs keep running`);
+  assert.equal(heldLine({ windowId: "weekly", anchorResetsAt: null }, (at) => at), "Held, account at its weekly limit");
+});

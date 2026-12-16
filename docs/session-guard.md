@@ -32,9 +32,10 @@ Recovery uses its own lazy lock under `session-guard/transient-recovery/`, so du
 While a protected session's account is at or over the pause threshold, no turn runs in it unless you explicitly resume it. The pause is a hold:
 
 - **Running sessions** are paused as before: frozen in place (native) or interrupted (foreground).
-- **Idle sessions are held too.** A Claude session on Linux with native coverage has its idle provider process frozen. Others (Codex, other providers, native coverage off) get a hold with nothing suspended: a turn that starts in them is stopped at once. An idle hold adds nothing to the chat; its pill shows the amber pause glyph and **Until 5:58 PM**.
+- **Idle sessions are held too.** A Claude session on Linux with native coverage has its idle provider process frozen, unless it is waiting on background jobs (below). Others (Codex, other providers, native coverage off) get a hold with nothing suspended: a turn that starts in them is stopped at once. An idle hold adds nothing to the chat; its pill shows the amber pause glyph and **Until 5:58 PM**.
 - **Only live sessions.** A session counts once Paseo has it open: a dormant or closed agent is never opened or signalled to hold it. If you open one, or it starts a turn, during the window, it is held then.
 - **Your message waits.** A message you send to a held session no longer ends the hold. In a frozen Claude session it sits in the provider's input and runs when the process is resumed after the reset; in a foreground hold its turn is stopped at once and the continuation after the reset carries it on. The pill and the chat card say **your message runs then**.
+- **Background jobs are never frozen.** A session waiting on background work (a test run, a harness slot, a watcher) uses no quota while it waits, so it is held for its next turn only: its jobs keep running, a turn that starts in it is stopped at once, and it moves to an account with room once they end. Only native subagents, which do spend quota, are still frozen. A hold says what holds it, for example "Held until Fri 3:00 AM, account at its weekly limit · its background jobs keep running", and offers **Move now** whenever another account has room.
 - **The reset.** An idle hold with no message just lets go, with no message sent. Anything held or interrupted continues once, in the same conversation.
 - **The way out before the reset is explicit:** **Resume now**, **Release**, **Release and turn off**, the pill's switch, or turning Pause at the limit off. Each one also stops that session pausing at the limit, so the next turn runs.
 - Native subagents are frozen with their parent. Closing, archiving or removing the agent, changing its provider, or opting it out still ends the hold.
@@ -125,10 +126,11 @@ The guard only reads account ids, flags, timestamps and percentages. It never wr
 
 Every hold, release, resume and protection change writes one line to the daemon log (Paseo's plugin output), starting `[smart-session] guard`:
 
-- `hold <agent> pause <id> kind=interrupt|idle|quota|background frozen=yes|no override=default|on|off <pct>% resets <time>`, plus `zerosub=moving` and `shows <time> (<account>)` when they apply.
+- `hold <agent> pause <id> kind=interrupt|idle|quota|background frozen=yes|no[ jobs=run][ limit=<window>] override=default|on|off <pct>% resets <time>`, plus `zerosub=moving` and `shows <time> (<account>)` when they apply.
 - `resume-now <agent> pause <id> in-place|moving`, `release …`, `dismiss …`, `resumed … thawed at the reset|continuation sent|idle hold let go`, `cancel … : <reason>`.
 - `ask-move <agent> -> <account>[ stop-work]: moved|waiting|already|refused`, with `(background, <n> job(s))` or `(turn)` when it waits and `stopped <n> job(s)` when it moved by stopping them, or `failed (<error>)`.
-- `move-held <agent> pause <id> stopping <n> job(s) after <m>m` when the grace ran out, and `move-now <agent> pause <id>` for Move now.
+- `move-held <agent> pause <id> stopping <n> job(s) after <m>m` when the grace ran out, and `move-now <agent> pause <id>[ thawed]` for Move now.
+- `thawed <agent> pause <id>: waiting on background work, held in the foreground` when a frozen hold's session turns out to wait on jobs.
 - `protection <agent> <before> -> <after> (<source>)`, where the source is the control that sent it: `popover-switch`, `popover-use-default`, `overview-use-default`, or `rpc` for a caller that didn't say.
 
 Lines carry ids, kinds and times only, never a session title, a prompt or an email. To see why a session was held, search the log for its agent id.

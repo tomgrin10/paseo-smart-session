@@ -24,10 +24,10 @@ test("row-badges: nothing held, no badge; settled holds don't count", () => {
 
 test("row-badges: one hold says when it ends, in the words of the held states", () => {
   const one = (patch: Partial<Pause>) => heldBadge([pause(patch)], NOW, clock)!;
-  assert.deepEqual(one({}), { label: "Held · 17:58", tone: "warning", accessibilityLabel: "Session Guard holds a session in this workspace at the usage limit: until 17:58" });
+  assert.deepEqual(one({}), { label: "Held · 17:58", tone: "warning", accessibilityLabel: "Session Guard holds a session in this workspace at the usage limit: held until 17:58, account at its session limit" });
   // The closest reset on any account, as everywhere else (`heldUntil`).
   assert.equal(one({ nextRoomAt: "2026-11-05T16:10:00Z", resetAccount: "Account 2" }).label, "Held · 16:10");
-  assert.match(one({ nextRoomAt: "2026-11-05T16:10:00Z", resetAccount: "Account 2" }).accessibilityLabel, /until 16:10, then it moves to Account 2$/);
+  assert.match(one({ nextRoomAt: "2026-11-05T16:10:00Z", resetAccount: "Account 2" }).accessibilityLabel, /held until 16:10, account at its session limit, then it moves to Account 2$/);
   assert.equal(one({ anchorResetsAt: null }).label, "Held");
   assert.equal(one({ anchorResetsAt: "2026-11-05T14:00:00Z" }).label, "Held · reset due");
   assert.equal(one({ demo: true }).label, "Held · test");
