@@ -103,6 +103,11 @@ export interface Settings {
    * one short message (`server/silent-jobs.ts`). On by default; false turns it off (kill switch).
    */
   readonly wakeOnSilentJobs: boolean;
+  /**
+   * `a-move-never-drops-work`: a ZeroSub move that cut off a running turn or ended background jobs is followed by one
+   * moved continuation once the agent is idle (`server/silent-jobs.ts`). On by default; false turns it off.
+   */
+  readonly wakeAfterMoves: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -120,6 +125,7 @@ export const DEFAULT_SETTINGS: Settings = {
   accountsReport: DEFAULT_REPORT_SETTINGS,
   idleCompact: DEFAULT_IDLE_COMPACT,
   wakeOnSilentJobs: true,
+  wakeAfterMoves: true,
 };
 
 const filePath = () => join(dataDir(), "settings.json");
@@ -148,6 +154,7 @@ export async function readSettings(): Promise<Settings> {
       accountsReport: normalizeReportSettings(raw.accountsReport),
       idleCompact: normalizeIdleCompact(raw.idleCompact),
       wakeOnSilentJobs: raw.wakeOnSilentJobs !== false,
+      wakeAfterMoves: raw.wakeAfterMoves !== false,
     };
   } catch {
     cached = DEFAULT_SETTINGS;
@@ -172,6 +179,7 @@ export async function writeSettings(patch: Partial<Settings>): Promise<Settings>
     accountsReport: normalizeReportSettings(next.accountsReport),
     idleCompact: normalizeIdleCompact(next.idleCompact),
     wakeOnSilentJobs: next.wakeOnSilentJobs !== false,
+    wakeAfterMoves: next.wakeAfterMoves !== false,
   };
   await mkdir(dataDir(), { recursive: true });
   const target = filePath();

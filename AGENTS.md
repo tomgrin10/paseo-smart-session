@@ -520,6 +520,19 @@
   Smart Compact's `sendToAgent` nor a Session Guard message. `wakeOnSilentJobs` (default on) turns it off. Root cause
   (2026-12): about 5% of background jobs ended with no notification and their agents sat idle, up to many hours.
   Tests: `silent-jobs.test.ts` (a Layer A replay of that shape, plus the "job ended inside a hold" case).
+- **Invariant (`a-move-never-drops-work`): a ZeroSub move that cut off a running turn or ended background jobs is
+  followed by exactly one moved continuation once the agent is idle, unless someone already carried on.** A move
+  reopens the session, which ends the turn and its jobs; ZeroSub continues only a turn it moved at a limit, and Session
+  Guard only the holds it governs (`a-guard-hold-always-hands-back`). The recorder's minute tick hands the moves it
+  already diffs for the moves log (`logAccountUse`) to the same watcher as `every-background-job-reports-its-outcome`
+  (`SilentJobs.handBackMoves`, `server/silent-jobs.ts`), with the agent's row from the listing before. A move that
+  found it running or with jobs waits until it is idle `SILENT_IDLE_MS`; then one timeline read (`movedLoss`) says
+  whether the turn was cut mid-way (its last entry before the reopen is not an answer, and nothing answered since) and
+  how many jobs ended unheard, and one message (`movedText`) names both. Nothing is sent when a new message arrived
+  since (ZeroSub's continue, a person, another agent), the session is held (the guard owns it), it is gone or archived,
+  or the move is older than `SILENT_LOOK_BACK_MS`. A job drop within `MOVE_COVERS_MS` (10 min) of such a move is the
+  move's, never a second message. `wakeAfterMoves` (default on) turns it off. Root cause (2026-12-16): a wave of moves
+  reopened working sessions and the agents sat idle mid-task. Tests: `move-never-drops-work.test.ts`.
 - `settings.enabled` is the master switch; `showPill` and `autoEnrol` qualify it and mean nothing
   while it is off. There is no third pill state — a session is enrolled or it is not. With Smart
   Compact off the pill is drawn only while Pause at the limit runs here (muted ring, no tick).
