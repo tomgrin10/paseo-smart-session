@@ -79,6 +79,11 @@ export class Engine {
    * again when that answer says it can work later, bounded so it never spins (`move-contract`).
    */
   private readonly askedMove = new Map<string, MoveAsk>();
+  /** Records what followed a hold's end (`hold-ends-accounted`). */
+  private settle(pause: Pause, outcome: NonNullable<Pause["followUp"]>["outcome"], reason: string) {
+    // Traced by the line that ends the hold (`cancel`, `resumed`, `resume-now`), which names the reason.
+    pause.followUp = { outcome, reason, at: new Date(this.now()).toISOString() };
+  }
   /** Each agent's status from the last pass: a turn ZeroSub waited for has ended once it isn't running. */
   private statuses = new Map<string, string>();
   /**
@@ -288,7 +293,7 @@ export class Engine {
             // durable in case the daemon now exits and those workers disappear.
             await this.processes!.resume(pause.suspension!);
             pause.releasedForUnload = true;
-          } else await this.cancel(pause, "Suspended workers released because Session Guard stopped.");
+          } else await this.cancel(pause, "Suspended workers released because Session Guard stopped.", "plugin-stopped");
         } catch { failed++; }
       }
       await this.save(state);
@@ -337,6 +342,7 @@ export class Engine {
               pause.phase = pause.wasQuotaFailure && !pause.manualResume ? "waiting" : "resumed";
               pause.resumedInPlace = pause.phase === "resumed";
               pause.settledAt = pause.phase === "waiting" ? null : new Date(this.now()).toISOString(); pause.note = null;
+              if (pause.phase === "resumed") this.settle(pause, "continued", "thawed");
               changed = true; continue;
             }
           }
@@ -360,7 +366,7 @@ export class Engine {
       else state.overrides[agentId] = enabled;
       const policy = await this.policy();
       if (!protects(policy, state.overrides, agentId)) {
-        for (const pause of state.pauses.filter(p => p.agentId === agentId && isPending(p))) await this.cancel(pause, "Protection turned off for this session.");
+        for (const pause of state.pauses.filter(p => p.agentId === agentId && isPending(p))) await this.cancel(pause, "Protection turned off for this session.", "opted-out");
       }
       await this.save(state);
     });
@@ -374,7 +380,7 @@ export class Engine {
         state.overrides[agentId] = false;
         this.trace(`release ${agentId} pause ${short(pause.id)} protection=off`);
         await this.cancel(pause, pause.suspension ? "Workers resumed immediately and this session was excluded from Session Guard."
-          : "Released; this session no longer pauses at the limit. Continue it when ready.");
+          : "Released; this session no longer pauses at the limit. Continue it when ready.", "released-by-person");
       }
       await this.save(state);
     });
@@ -393,7 +399,7 @@ export class Engine {
       // must never revive its scheduled continuation on the next boot.
       await this.store.write(state);
       try {
-        await this.cancel(pause, "Released without sending a message. Protection is off for this session.");
+        await this.cancel(pause, "Released without sending a message. Protection is off for this session.", "dismissed");
       } catch {
         pause.phase = "attention";
         pause.note = "Release could not be completed. Protection is off; worker release will retry without sending a message.";
@@ -575,6 +581,7 @@ export class Engine {
         }
         pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString();
         pause.note = "Resumed manually; protection is off for this session.";
+        this.settle(pause, needsMessage ? "sent" : "continued", "resume-now");
         await this.save(state);
   }
   /** Only an explicitly labelled, empty disposable demo session may use this. */
@@ -601,14 +608,22 @@ export class Engine {
       });
     });
   }
-  private async cancel(pause: Pause, note: string) {
+  /**
+   * Ends a hold without continuing it. Invariant (`hold-ends-accounted`): `why` is recorded on the pause
+   * (`followUp`), or `nothing-running` for a hold that stopped no work. Every caller is a person's choice (opt-out,
+   * Release, Dismiss, Stop), a change outside the guard (closed, archived, workers released), ZeroSub continuing it,
+   * or an idle hold let go to a move: a hold that stopped work and ends by a move or a reset is continued, not
+   * cancelled, because only the turn the hold's own interrupt raced can count as finished (`turnEnded`).
+   */
+  private async cancel(pause: Pause, note: string, why: string) {
     if (pause.suspension) {
       if (!this.processes) throw new Error("Suspended workers require a process controller.");
       await this.processes.resume(pause.suspension);
       delete pause.suspension;
     }
     pause.phase = "cancelled"; pause.note = note; pause.settledAt = new Date(this.now()).toISOString();
-    this.trace(`cancel ${pause.agentId} pause ${short(pause.id)}: ${note}`);
+    this.settle(pause, "skipped", pause.idle && !pause.heldMessages ? "nothing-running" : why);
+    this.trace(`cancel ${pause.agentId} pause ${short(pause.id)} (${pause.followUp!.reason}): ${note}`);
   }
   /** A normally completed turn racing cancel must never become a continuation. */
   async turnEnded(agentId: string, turnId: string | null, outcome: string, endedOnLimit = false) {
@@ -620,7 +635,7 @@ export class Engine {
         if (pause.suspension) {
           if (outcome === "canceled" && turnId === pause.turnId) {
             pause.stoppedByUser = true;
-            await this.cancel(pause, "The suspended turn was stopped by the user."); changed = true;
+            await this.cancel(pause, "The suspended turn was stopped by the user.", "stopped-by-person"); changed = true;
           }
           continue; // A completed foreground can still own background workers.
         }
@@ -632,9 +647,11 @@ export class Engine {
             if (!pause.wasQuotaFailure) { pause.wasQuotaFailure = true; changed = true; }
             continue;
           }
-          // Its work finished before the interrupt took, so nothing needs continuing; the
-          // session is still at the limit, so it stays held.
-          if (!pause.idle) { pause.idle = true; changed = true; }
+          // Invariant (`hold-ends-accounted`): `completed` never makes a hold idle. Paseo reports a Claude turn
+          // the guard interrupted as `completed` too (an autonomous turn's interrupted result), so it can't tell
+          // finished work from stopped work; the 2026-12-16 wave flipped 21 interrupted holds to idle and they
+          // ended with no continuation. A turn that really finished first gets one continuation, which says
+          // not to repeat finished work.
         }
       }
       if (changed) await this.save(state);
@@ -661,13 +678,13 @@ export class Engine {
     for (const pause of state.pauses.filter(p => isPending(p) && p.suspension)) {
       if (!policy.enabled || !policy.includeNativeSubagents || !protects(policy, state.overrides, pause.agentId) ||
         (policy.providerIds.length > 0 && !policy.providerIds.includes(pause.provider))) {
-        await this.cancel(pause, "Native worker protection turned off; workers released."); released = true;
+        await this.cancel(pause, "Native worker protection turned off; workers released.", "opted-out"); released = true;
       }
     }
     // An idle hold has nothing to continue, so turning the guard off simply ends it.
     if (!policy.enabled) {
       for (const pause of state.pauses.filter(p => p.phase === "waiting" && p.idle && !p.suspension)) {
-        await this.cancel(pause, "Session Guard turned off; the hold ended."); released = true;
+        await this.cancel(pause, "Session Guard turned off; the hold ended.", "guard-off"); released = true;
       }
     }
     if (released) await this.save(state);
@@ -741,7 +758,7 @@ export class Engine {
         const failure = this.quotaFailures.get(pause.agentId);
         if (agent && ["idle", "error"].includes(agent.status) && failure && failure.turnId === pause.turnId &&
           timestamp(failure.at)! >= timestamp(pause.settledAt)! && (agent.lastUserMessageAt ?? null) === pause.lastUserMessageAt) {
-          pause.wasQuotaFailure = true; pause.phase = "waiting"; pause.settledAt = null; changed = true;
+          pause.wasQuotaFailure = true; pause.phase = "waiting"; pause.settledAt = null; delete pause.followUp; changed = true;
         }
       }
       for (const pause of state.pauses.filter(isPending)) {
@@ -778,7 +795,9 @@ export class Engine {
           (pause.phase !== "waiting" && messageArrived(pause, agent)) ||
           !protects(policy, state.overrides, pause.agentId) ||
           (policy.providerIds.length > 0 && !policy.providerIds.includes(pause.provider))) {
-          await this.cancel(pause, "Session changed, was closed, or protection was turned off."); changed = true; continue;
+          const why = !agent || agent.archivedAt ? "archived" : agent.status === "closed" && !pause.closedOnRestart ? "closed"
+            : agent.provider !== pause.provider ? "provider-changed" : pause.phase !== "waiting" && messageArrived(pause, agent) ? "message-arrived" : "opted-out";
+          await this.cancel(pause, "Session changed, was closed, or protection was turned off.", why); changed = true; continue;
         }
         if (pause.phase !== "waiting") continue;
         if (messageArrived(pause, agent)) {
@@ -821,7 +840,7 @@ export class Engine {
         if (!pause.demo && !pause.manualResume && manualMove === undefined && accounts) {
           if (pause.wasQuotaFailure && !pause.suspension && accounts.continuedElsewhere(pause.agentId)) {
             // ZeroSub carried this Codex task on in another tab; continuing here too would run it twice.
-            await this.cancel(pause, "ZeroSub continued this task on another account, so Session Guard will not continue it here."); changed = true; continue;
+            await this.cancel(pause, "ZeroSub continued this task on another account, so Session Guard will not continue it here.", "continued-elsewhere"); changed = true; continue;
           }
           if (!pause.wasQuotaFailure && !pause.stoppedByUser && zerosubMoves(pause.agentId, pause.provider)) {
             // Another account has room now: let ZeroSub move the session instead of holding it.
@@ -830,7 +849,7 @@ export class Engine {
               // ZeroSub 1.31+ says when it isn't moving it (`waiting` queues nothing, `refused`): the
               // hold stays then, and the guard asks again. An older ZeroSub's `waiting` queued the move.
               if (!answer?.reasons || ["moved", "already", "pending"].includes(answer.outcome)) {
-                await this.cancel(pause, "ZeroSub is moving this session to an account with room, so it isn't held."); changed = true; continue;
+                await this.cancel(pause, "ZeroSub is moving this session to an account with room, so it isn't held.", "moved"); changed = true; continue;
               }
               if (this.noteMoveReply(pause, answer, state, policy)) changed = true;
             }
@@ -851,7 +870,7 @@ export class Engine {
             // (each minute while ZeroSub waits for background work); never with work stopped.
             const answer = await this.askMove(client, pause.agentId, pause.provider);
             if (answer && ["moved", "already", "pending"].includes(answer.outcome)) {
-              await this.cancel(pause, "ZeroSub is moving this session to an account with room, so it isn't held."); changed = true; continue;
+              await this.cancel(pause, "ZeroSub is moving this session to an account with room, so it isn't held.", "moved"); changed = true; continue;
             }
           }
           if (await this.moveHeld(client, state, policy, pause, agent, ready(pause))) changed = true;
@@ -869,10 +888,10 @@ export class Engine {
               pause.note = "Paseo's original workers ended. This conversation will continue after the quota resets.";
               await this.save(state); continue;
             }
-            await this.cancel(pause, "Provider workers exited or were released outside Session Guard."); changed = true; continue;
+            await this.cancel(pause, "Provider workers exited or were released outside Session Guard.", "released-outside"); changed = true; continue;
           }
           if ((agent.activeTurn?.turnId ?? null) !== pause.turnId && !await nativeRunning(agent.id)) {
-            await this.cancel(pause, "The suspended turn was stopped or changed outside Session Guard."); changed = true; continue;
+            await this.cancel(pause, "The suspended turn was stopped or changed outside Session Guard.", "turn-changed"); changed = true; continue;
           }
           if (pause.demo || (!policy.autoResume && !pause.idle) || this.now() < this.nextResumeAt || !ready(pause)) continue;
           const latest = (await client.fetchAgent(pause.agentId))?.agent;
@@ -890,6 +909,7 @@ export class Engine {
           }
           pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString(); pause.note = null;
           pause.resumedInPlace = true;
+          this.settle(pause, "continued", "thawed");
           this.trace(`resumed ${pause.agentId} pause ${short(pause.id)} thawed at the reset`);
           this.nextResumeAt = this.now() + policy.resumeSpacingSeconds * 1000;
           await this.save(state); continue;
@@ -904,6 +924,10 @@ export class Engine {
           try { await client.cancelAgent(pause.agentId); }
           catch { this.error = "Session Guard could not stop a turn in a held session. It will retry automatically."; continue; }
           pause.turnId = latest.activeTurn.turnId; pause.lastUserMessageAt = latest.lastUserMessageAt ?? null;
+          // Its message (a person's, an agent's, a job's notification) stays in the conversation; the one
+          // continue after the hold names it, so it is acted on rather than lost (`hold-ends-accounted`).
+          pause.heldMessages = (pause.heldMessages ?? 0) + 1;
+          this.trace(`held-message ${pause.agentId} pause ${short(pause.id)} turn stopped (${pause.heldMessages})`);
           delete pause.idle; pause.note = null;
           await this.save(state); continue;
         }
@@ -914,6 +938,7 @@ export class Engine {
           pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString();
           pause.note = accounts && accounts.movedSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!) ? ENDED_MOVED : ENDED_ROOM;
           if (manualMove !== undefined) { state.overrides[pause.agentId] = false; pause.manualResume = true; }
+          this.settle(pause, "skipped", "nothing-running");
           this.trace(`resumed ${pause.agentId} pause ${short(pause.id)} idle hold let go${manualMove !== undefined ? " after Resume now" : ""}`);
           await this.save(state); continue;
         }
@@ -931,8 +956,9 @@ export class Engine {
           // Say what ended the hold: a move to another account, or the reset (seam D).
           const now = accounts?.accountId(pause.agentId, pause.provider) ?? null;
           const moved = !!pause.accountId && now !== null && now !== pause.accountId;
-          await client.sendMessage(pause.agentId, continuationText(policy, moved, moved ? pause.stoppedJobs ?? [] : []), { messageId: pause.id, activeTurnBehavior: "steer" });
+          await client.sendMessage(pause.agentId, continuationText(policy, moved, moved ? pause.stoppedJobs ?? [] : [], pause.heldMessages ?? 0), { messageId: pause.id, activeTurnBehavior: "steer" });
           pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString(); pause.note = null;
+          this.settle(pause, "sent", moved ? "moved" : "reset");
           this.nextResumeAt = this.now() + policy.resumeSpacingSeconds * 1000;
           this.trace(`resumed ${pause.agentId} pause ${short(pause.id)} continuation sent${moved ? " (moved)" : ""}${manualMove !== undefined ? " after Resume now" : ""}`);
           if (manualMove !== undefined) {
@@ -944,6 +970,7 @@ export class Engine {
           // Acceptance may have happened even if the socket dropped. No blind retry.
           pause.phase = "attention";
           pause.note = "Continuation could not be confirmed. Check the session and continue manually if needed.";
+          this.settle(pause, "unconfirmed", "send-failed");
         }
         await this.save(state);
       }
