@@ -357,9 +357,10 @@
   that name with its own thresholds, and borrowing it makes the pill read as a switch for that one.
   `RESEARCH.md` §4.1 and `PLAN.md` do mean Claude Code's feature when they say auto-compact; leave
   those alone.
-- **Compaction is always agent-mandated.** Nothing in this plugin may decide that a session should be
-  compacted; `queue.add` is reached only from an agent's `request_compaction`, a person, or the one setting a person
-  turns on for it, "Compact before the prompt cache expires" (`idle-cache`, below). The ask
+- **Compaction is agent-mandated, with one last resort.** Nothing in this plugin may decide that a session should be
+  compacted, except the last resort below; `queue.add` is reached only from an agent's `request_compaction`, a person,
+  the one setting a person turns on for it, "Compact before the prompt cache expires" (`idle-cache`, below), and the
+  last resort (`last-resort`) for a session whose auto-compact Smart Session took over. The ask
   lives in the hooks and rides the agent's own turn. There are two lines per window profile
   (`compact` and `now` in `shared/thresholds.ts`, mirrored in `server/hooklib/context.mjs`): past the lower,
   end-of-turn line `hooks/ask-compact.mjs` asks on `Stop`; past the upper, mid-turn line
@@ -369,8 +370,8 @@
   without `now` keeps its `compact` as the lower line and gains the default distance above it.
   User-facing words for both lines live in `shared/compact-lines.ts`.
 - Smart Compact sends an agent at most two things, and `sendToAgent` has exactly two call sites (both in
-  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache` one,
-  through the same queue row and send), and, when that agent
+  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache` or
+  `last-resort` one, through the same queue row and send), and, when that agent
   requests one, a continuation message after it lands. Anything else it needs to hear comes from a hook. Adding a third is a design change, not a
   patch — if you think you need one, check `RESEARCH.md` §3.4 first, because it probably records why
   the hook route you are about to reimplement does not work. Session Guard's messages are separate
@@ -419,9 +420,37 @@
   rule, measured at the turn end: a state file written within `freshStateMinutes` of it. The row is delivered in the
   same tick; one not sent in its minute is dropped (`IDLE_SKIPPED`), never kept for a later idle moment, and a cancel is
   never retried (`retryVerdict` `idle`; the hook mirror tells the agent so). Tests: `idle-compact.test.ts`.
-- Deliver only at a turn boundary, only when task state on disk is current, and never retry a `/compact` whose send
-  a restart interrupted (`recoverInterrupted`): it is destructive and not idempotent, and nobody knows whether it ran.
-  A `/compact` Claude Code reports cancelled is different: no compaction ran, so it is retried (below).
+- Deliver only at a turn boundary, only when task state on disk is current, and never send a second `/compact` for one
+  that may have run: it is destructive and not idempotent. A send a restart cut off is re-queued only after checking
+  it didn't run (below). A `/compact` Claude Code reports cancelled is different: no compaction ran, so it is retried
+  (below).
+- **Invariant (`smart-session-owns-compaction`): a managed session's compactions are all Smart Session's, and none is
+  ever lost to a restart.** Tom (2026-12-16): "I want compacting to be managed by smart compact completely"; Claude
+  Code's auto-compact is mechanical, Smart Compact's has the agent compacting with its context and its timing.
+  - **Managed** means a Claude session opened with Smart Compact on, its hooks registered and the session enrolled.
+    `server/session-mcp.ts` (`compactionEnv`) launches it with `DISABLE_AUTO_COMPACT=1` and writes
+    `managed/<agentId>.json`; any other Claude session opens with nothing added and its marker removed, so it keeps
+    Claude Code's own. Never `DISABLE_COMPACT` (it disables `/compact` too), never `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
+    (it only lowers the threshold), never a global setting (`RESEARCH.md` §3.8). Enrolment that changes mid-session
+    applies at the next open.
+  - **The last resort** (`server/last-resort.ts`, fed by the recorder's minute listing, no daemon read of its own):
+    a marked session past `lastResortLine` (`shared/thresholds.ts`: the mid-turn line plus 3 on a small window, 93%,
+    plus 15 on a large one, 55%; at most 95) gets a row `origin: "last-resort"` with its state file and the default
+    continuation, deferral or not, unless it is archived, a publish helper, held by Session Guard, has a row pending or
+    in flight, or had a row within `LAST_RESORT_COOLDOWN_MS`. The tick delivers it when the turn ends; a turn that runs
+    on hits Claude Code's own block at the window less 3,000 tokens, which ends it. A cancel is retried like the
+    agent's own, and the retry stays `last-resort`. It runs only while Smart Compact is on.
+  - **Restarts**: a restart lists every session closed, or not at all, until it reopens. A pending row waits for its
+    session; only `archivedAt`, or `LOST_CAP_MS` (6 h) with the session closed or missing, fails it (`GONE`).
+    `queue.recoverLost` (startup) settles a `sending` row the session's hooks recorded a compaction after as delivered
+    and confirmed, and re-queues any other (`recoveredAt`); the tick checks a recovered row again before sending it
+    (a hook record since it was created, or the context already emptied) and settles it instead. It also re-queues a
+    row an earlier version failed as `LEGACY_GONE`, within `LOST_CAP_MS`, when it is the agent's newest row and no
+    compaction followed it.
+  - Root cause (2026-12-16): a VM reset came while an agent's compaction was queued; the restarted tick saw the session
+    closed, failed the row as "The target session is gone.", and Claude Code's auto-compact compacted the session 26
+    minutes later. Tests: `owns-compaction.test.ts`; live against the installed Claude Code,
+    `SMART_SESSION_LIVE_CLAUDE=1 node --test --experimental-strip-types auto-compact-live.test.ts`.
 - **A compaction counts only once it is confirmed.** Delivering `/compact` is not a compaction: the person or the
   client can cancel it ("Compaction canceled.") or it can fail, and the request stays `sent`. Confirmed means the
   context really emptied after delivery (under 60% of `preTokens`; the governor sets `confirmedAt`) or the session's

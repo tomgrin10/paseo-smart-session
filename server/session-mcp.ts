@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { readPointer, shimFor } from "./hook-path.ts";
 import { mcpDefinition, resolvePluginDir } from "./install.ts";
 import { type Invoke, nativeTools, nativeToolsAvailable } from "./native-tools.ts";
-import { readSettings } from "./settings.ts";
+import { markManaged } from "./last-resort.ts";
+import { listEnrolment, readSettings } from "./settings.ts";
 
 const paseoHome = () => process.env.PASEO_HOME ?? join(homedir(), ".paseo");
 
@@ -41,12 +42,37 @@ export function contributeSessionMcp(server: PluginServerContext, invoke: Invoke
       || request.labels["plugin-tools/enabled"] === "false" || !(await readSettings()).enabled) return;
     // A publish-as helper gets none of Smart Session: it can't checkpoint, compact or enrol itself.
     if (request.labels[HELPER_LABEL.key] === HELPER_LABEL.value || request.env?.[HELPER_ENV] === "1") return;
+    const compaction = await compactionEnv(request);
     if (process.env.SMART_SESSION_FORCE_STDIO !== "1" && nativeToolsAvailable(request, await paseoConfig())) {
       await writeFile(join(data, "tools", `native-${request.agentId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`), JSON.stringify({ instance })).catch(() => undefined);
-      return { ...request, env: { ...request.env, SMART_SESSION_TOOLS: "native" }, tools: [...request.tools, ...nativeTools(invoke)] };
+      return { ...request, env: { ...request.env, ...compaction, SMART_SESSION_TOOLS: "native" }, tools: [...request.tools, ...nativeTools(invoke)] };
     }
-    return withStdio(request);
+    return withStdio({ ...request, env: { ...request.env, ...compaction } });
   });
+}
+
+/**
+ * Invariant (`smart-session-owns-compaction`): a session Smart Compact speaks to launches with Claude Code's
+ * auto-compact off, so its compactions are all Smart Session's (asked of the agent, or the last resort,
+ * `server/last-resort.ts`), each with its context and timing; and a session it doesn't speak to keeps Claude Code's.
+ *
+ * `DISABLE_AUTO_COMPACT=1` in the launch env is the switch Claude Code 2.1.337 honours per process: it turns off both
+ * the threshold and the prompt-too-long compaction, keeps `/compact`, and keeps Claude Code's block at the window less
+ * 3,000 tokens. Never `DISABLE_COMPACT`, which also disables `/compact`; and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` can only
+ * lower the threshold, never lift it (`RESEARCH.md` §3.8). Managed means a Claude session, Smart Compact on, its hooks
+ * registered (nothing would ask it otherwise) and the session enrolled; the marker records it for the last resort.
+ */
+async function compactionEnv(request: PluginSessionOpenRequest): Promise<Record<string, string>> {
+  let managed = false;
+  try {
+    const settings = await readSettings();
+    managed = request.provider === "claude" && settings.enabled && settings.installHooks
+      && (await listEnrolment()).some((row) => row.agentId === request.agentId && row.enrolled);
+  } catch {
+    managed = false; // Unreadable: Claude Code keeps its own, which is never worse than today.
+  }
+  if (request.provider === "claude") markManaged(request.agentId, managed);
+  return managed ? { DISABLE_AUTO_COMPACT: "1" } : {};
 }
 
 async function withStdio(request: PluginSessionOpenRequest): Promise<PluginSessionOpenRequest | void> {

@@ -148,3 +148,20 @@ export function normalizeThresholds(raw: Partial<Thresholds> | undefined): Thres
     small: normalizeProfile(raw?.small, DEFAULT_THRESHOLDS.small),
   };
 }
+
+/**
+ * Smart Compact's last-resort line, in percent of the window: past it, a session Smart Session manages is compacted
+ * by Smart Session itself when its turn ends, whatever the agent answered (`server/last-resort.ts`).
+ *
+ * It replaces Claude Code's auto-compact in those sessions (they launch with `DISABLE_AUTO_COMPACT=1`), so it sits
+ * above the mid-turn line, where the agent was already asked, and below Claude Code's own block at the window less
+ * 3,000 tokens (`RESEARCH.md` §3.8). A large window keeps more room: its cost is the prefix, not the ceiling.
+ */
+export function lastResortLine(thresholds: Thresholds, maxTokens: number): number {
+  const profile = profileFor(maxTokens, thresholds);
+  const gap = maxTokens >= thresholds.largeWindowFrom ? LAST_RESORT_GAP.large : LAST_RESORT_GAP.small;
+  return Math.min(97, Math.max(profile.now + 1, Math.min(95, profile.now + gap)));
+}
+
+/** Points above the mid-turn line: 90% becomes 93% on a small window, 40% becomes 55% on a large one. */
+export const LAST_RESORT_GAP = { small: 3, large: 15 } as const;

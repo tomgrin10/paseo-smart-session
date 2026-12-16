@@ -19,6 +19,7 @@ import { listReports } from "./builtin-usage.ts";
 
 import { forgetAccountUse, logAccountUse } from "./account-log.ts";
 import { readAgents, readProviderUsage, withDaemon } from "./daemon.ts";
+import { queueLastResort } from "./last-resort.ts";
 import { contextHub } from "./context-push.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { onUsageListing } from "./usage-source.ts";
@@ -226,6 +227,8 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     const agents = await readAgents(client);
     // Visible pills get this same reading (no read of their own): only changed ones, only to their subscribers.
     try { contextHub.publish(agents, at); } catch (error) { console.error("[smart-session] context push failed", String(error)); }
+    // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
+    await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
     await logAccountUse(snapshot, agents).catch((error) => console.error("[smart-session] could not log account use", String(error)));
     for (const agent of agents) {
       if (agent.usedTokens === null || agent.maxTokens === null) continue;
