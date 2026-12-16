@@ -473,6 +473,20 @@
   own `compactionLine` in the popover and the card says "retry n" (`compact-retry.test.ts` walks them). A retry is the
   agent's own request again, not the plugin deciding to compact. 2026-11-11 11:27: a notification cancelled a
   delivered `/compact` nine seconds in; nothing retried it and the agent read it as a person cancelling.
+- **Invariant (`no-pending-item-lives-only-in-a-summary`): every pending, waiting or later item of the summary a
+  requested compaction replaces maps to a state-file line or a Follow-up task, or the agent is shown it once, before
+  that compaction, to record or drop.** `hooks/post-compact.mjs` records the "Pending Tasks" bullets of each new
+  summary (`compact_summary`) in `summary-items/<agentId>.json` (`server/hooklib/summary-items.mjs`: `pendingItems`,
+  group labels kept). On the next `request_compaction` the handler (`server/unmapped-items.ts`) checks them against the
+  state file and its archive, and, only when `follow.agent-status` answers `ok` (read-only, kit `call-plugin`), every
+  Follow-up task and question; `absent` or `unknown` means the state file alone (`attention-works-without-follow-up`).
+  `isMapped` is cheap and has no model call: an id the item names (`#n`, `Qn`, a hex id, a backticked name), else two
+  thirds of its significant words in one line; a miss costs one listed line the agent judges. At most `MAX_LISTED`
+  (12) go in the reply, and each is marked `surfaced` by key (its normalized text), so it is never listed again,
+  whichever summary carries it next. Nothing blocks: the compaction is queued as before and goes out when the turn
+  ends. Last-resort and `idle-cache` compactions have no agent turn to record in and list nothing. Root cause it fixes
+  (2026-12): items that lived only in a summary's "waiting on the user" or "later" list, with no task, faded after
+  three to five compactions. Tests: `summary-items.test.ts`.
 - **Invariant: one `/compact` in flight per agent.** An agent has at most one `pending` request: `queue.add` joins
   the one already waiting (its own earlier ask, or a retry `settleCancelled` queued) with the newest reason, state path
   and continuation, keeps its id, `attempt` and `retryOf`, and `request_compaction` tells the agent it joined. The tick

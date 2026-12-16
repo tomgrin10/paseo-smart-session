@@ -329,7 +329,13 @@ export const requestCompaction = defineRpc({
     continuationMessage: z.string().min(1).nullable().optional(),
   }),
   // `joined`: the agent already had a request waiting (a retry, or its own earlier ask), which now carries this one.
-  output: z.object({ request: CompactionRequestSchema, joined: z.boolean().optional() }),
+  // `unmapped`: the last summary's pending items that map to no state-file line or Follow-up task, each listed once
+  // (`no-pending-item-lives-only-in-a-summary`).
+  output: z.object({
+    request: CompactionRequestSchema,
+    joined: z.boolean().optional(),
+    unmapped: z.array(z.object({ text: z.string(), group: z.string().nullable() })).optional(),
+  }),
 });
 
 export const listCompactions = defineRpc({

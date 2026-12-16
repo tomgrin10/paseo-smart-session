@@ -464,6 +464,7 @@ export function agentTools(context) {
             `The continuation will be told to re-read ${queued.statePath} and to trust it over the summary, and to carry on from its "Current step" section.`,
           );
         }
+        lines.push(...unmappedLines(result.unmapped));
         return lines.join("\n");
       },
     },
@@ -681,3 +682,16 @@ export function argumentProblem(name, tool, args) {
 /** Name, description and JSON Schema of each tool, for listing. */
 export const TOOL_SHAPES = Object.entries(agentTools({ agentId: null, call: async () => ({}) }))
   .map(([name, tool]) => ({ name, description: tool.description, inputSchema: tool.inputSchema }));
+
+/**
+ * `no-pending-item-lives-only-in-a-summary`: the last summary's pending items that map to no state-file line and no
+ * Follow-up task, listed once (the server marks them shown), with how to record each before the turn ends.
+ */
+export function unmappedLines(unmapped) {
+  if (!Array.isArray(unmapped) || unmapped.length === 0) return [];
+  return [
+    "",
+    `Your last summary lists ${unmapped.length === 1 ? "this pending item" : `these ${unmapped.length} pending items`}, and nothing else records ${unmapped.length === 1 ? "it" : "them"}: no state-file line and no Follow-up task. A summary fades over a few compactions, so before this turn ends record each one: a Follow-up task (update_obligation) when one is installed, or a line in the state file (checkpoint), or drop it there with "Dropped: <item>: <reason>". The compaction still goes out when the turn ends, and these are not listed again.`,
+    ...unmapped.map((item) => `- ${item.group ? `${item.group}: ` : ""}${item.text}`),
+  ];
+}

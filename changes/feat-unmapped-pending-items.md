@@ -1,0 +1,1 @@
+- Before a session compacts again, its agent is shown the pending items of its last summary that neither its state file nor its Follow-up tasks record, once each, so it can record or drop them instead of letting them fade.
