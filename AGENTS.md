@@ -259,16 +259,21 @@
   it reads the host's client state.** On Paseo 0.20+ (`hostAgentState` in `client/host-agents.ts`: `addComposerPillItem`,
   `ComposerPill` and the `useAgent`/`useAgents` hooks, all feature-detected) the pill is one `addComposerPillItem`
   that the host mounts per visible composer, and it and the row badges read the host's replica-backed agent state.
-  The one field that state lacks, an agent's `lastUsage`, is read for that one agent only (`agents.ref(id).refresh()`,
-  `client/agent-usage.ts`): when its pill mounts, when its turn ends (the host pushes that status change) and when its
-  popover opens (`readsUsage`). Never on a timer: no new background work for speed. Mid-turn the ring keeps its last
-  reading until the turn ends; the host snapshot has no usage and isn't touched when it changes, and the plugin's
-  `agents.ref(id).subscribe()` hears only observations the plugin owns. A `workspaceId`-scoped observation would push
-  mid-turn usage, but daemons before 0.20.3 ignore that filter and would send the whole list. Anything else that truly needs a whole list opens it only while that UI is shown
+  The one field that state lacks, an agent's `lastUsage`, comes two ways, newest reading wins (`client/agent-usage.ts`).
+  **Pushed:** while a pill is visible it subscribes to `smart-session.context.usage` (`shared/context-push.ts`; one
+  subscription per agent, released when the last pill of that agent hides or unmounts). The server re-sends the reading
+  the recorder's existing minute tick already took (`contextHub.publish` right after its one `readAgents`), only when
+  that agent's reading changed (`server/context-push.ts`). It never reads the daemon for it, and it has no timer.
+  **Read:** one `agents.ref(id).refresh()` for that agent when its pill mounts, when its turn ends (so the final value
+  shows at once, not up to a minute later) and when its popover opens (`readsUsage`). An older push never replaces a
+  newer read. Between readings the ring shows the last one: during a turn it moves in steps of up to a minute; at turn
+  end it is exact. A daemon without plugin subscriptions (before 0.17.1) refuses the subscription, and only the reads
+  remain. No poll anywhere: `agent-usage.test.ts` fails on a timer in these files, and `context-push.test.ts` fails if
+  the push makes its own daemon read. Anything else that truly needs a whole list opens it only while that UI is shown
   and releases it when it closes. Root cause it fixes (2026-12-15): every app open sent `agents.list({ subscribe: {} })`
   for the composer pills, a full directory download (358 KB at 760 agents) on the same socket and daemon thread as the
   workspace being opened, while Paseo's own lists came from its cache. `check-bundles.mjs` runs the client as a 0.20+
-  host and fails on any `agents.list` or `workspaces.list`; `agent-usage.test.ts` pins the one-agent read, when it happens, and that nothing polls.
+  host and fails on any `agents.list` or `workspaces.list`; `agent-usage.test.ts` and `context-push.test.ts` pin the one-agent read, the push and that nothing polls.
 - `client/agents.ts` owns the agent directory older hosts (before 0.20) still need, because a registration per agent
   needs every agent's workspace. It must be an owned `agents.list({ subscribe: {}, signal })` observation; bare
   `agents.subscribe()` only listens locally and does not discover new agents (`RESEARCH.md` §5.1). Do not open a
@@ -281,8 +286,8 @@
   a poll. A registration bakes in the workspace and cannot be patched, so an agent that moves
   workspace needs a new one, and one that closes must be dropped. The pill is a context ring (the
   arc is the session's context, the ticks its two compact lines, muted when the session is not enrolled)
-  with the percentage as its label; context comes from the agent's `lastUsage` (on 0.20+ read for that agent alone at
-  mount, turn end and popover open, above; before 0.20 live from the shared agent directory), so it moves every turn. Pressing it opens `client/popover.tsx`: context,
+  with the percentage as its label; context comes from the agent's `lastUsage` (on 0.20+ pushed from the server's minute
+  reading and read at mount, turn end and popover open, above; before 0.20 live from the shared agent directory). Pressing it opens `client/popover.tsx`: context,
   compact lines, task state, last compaction, the enrolment switch and the per-session **Pause at the
   limit** switch. While this process governs a pending pause for the session, the pill becomes the
   pause (amber glyph, "Resumes 5:58 PM") and its popover leads with it; that pill is registered even

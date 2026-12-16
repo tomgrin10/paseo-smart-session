@@ -4,6 +4,7 @@ import type { PluginClientContext, PluginScreenProps, PluginSurfaceProps } from 
 
 import { observeAgents } from "./client/agents";
 import { createAgentUsage, hostAgentState } from "./client/host-agents";
+import { contextUsageSubscription } from "./shared/context-push";
 import { contributeChat } from "./client/chat";
 import { commandItems } from "./client/commands";
 import { contributeGuardTimeline } from "./client/guard/index";
@@ -56,7 +57,7 @@ export default function contribute(host: PluginClientContext) {
   // Paseo 0.20+: the pill and the row badges read the host's own agent state, so opening the app lists nothing here
   // (client/host-agents.ts). Older hosts: one agent observation for the pills and the badges.
   const hostState = hostAgentState(host);
-  const usage = hostState ? createAgentUsage(host) : null;
+  const usage = hostState ? createAgentUsage(host, contextUsageSubscription) : null;
   const agents = hostState ? null : observeAgents(client);
   // One protection poll for the one pill.
   const stopGuard = watchGuard(client, live);

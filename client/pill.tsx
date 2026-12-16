@@ -172,7 +172,7 @@ function displayStore() {
 /**
  * Paseo 0.20+: one declarative pill item, mounted by the host on each visible agent's composer. Nothing here
  * lists agents: the host says which agent a pill is for and whether it is closed (its state hooks), and the ring's
- * context is read for that one agent when its pill mounts, when its turn ends and when its popover opens (`agent-usage.ts`). Same pill, same words, same
+ * context is pushed from the server's minute reading while the pill shows, and read for that one agent when its pill mounts, when its turn ends and when its popover opens (`agent-usage.ts`). Same pill, same words, same
  * popover as the registrations in `contributeClient`, which older hosts keep.
  */
 export function contributePillItem(client: PluginClientContext, state: HostAgentState, usage: AgentUsageStore) {
@@ -187,10 +187,11 @@ export function contributePillItem(client: PluginClientContext, state: HostAgent
     const status = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
     const displayOn = useSyncExternalStore(display.subscribe, display.read, display.read);
     const closed = state.hooks.useAgent(agentId, (agent) => agent.status === "closed", Object.is) ?? false;
-    const reading = usage.useUsage(state.hooks, agentId);
+    const visible = !closed && pillVisible(agentId, pills, status, displayOn);
+    const reading = usage.useUsage(state.hooks, agentId, visible);
     // The icon reads the same stores; one component per agent and theme, so the pill never remounts its icon.
     const RingIcon = useMemo(() => makeItemIcon(agentId, theme, usage), [agentId, theme]);
-    if (closed || !pillVisible(agentId, pills, status, displayOn)) return null;
+    if (!visible) return null;
     const { label, title } = describePill(agentId, reading, pills, status);
     return <ComposerPill icon={RingIcon} label={label} title={title} onPress={() => openPopover(Content)} />;
   }

@@ -101,8 +101,73 @@ test("the pill reads on mount and when a turn ends, never while one runs or on a
 
 test("the client has no usage timer", async () => {
   const { readFile } = await import("node:fs/promises");
-  for (const file of ["client/agent-usage.ts", "client/host-agents.ts"]) {
+  for (const file of ["client/agent-usage.ts", "client/host-agents.ts", "server/context-push.ts"]) {
     const source = await readFile(new URL(file, import.meta.url), "utf8");
     assert.doesNotMatch(source, /setInterval|setTimeout/, `${file} must not poll`);
   }
+});
+
+test("turn ends: the final value shows at once, without waiting for the server's minute push", async () => {
+  const readings: Record<string, { contextWindowUsedTokens?: number; contextWindowMaxTokens?: number } | null> = {};
+  const fake = fakeClient(readings);
+  let clock = Date.parse("2026-01-01T10:00:00Z");
+  const usage = createAgentUsage(fake.client, null, () => clock);
+  // Mid-turn: the recorder's minute reading arrives.
+  usage.receive({ agentId: "a1", usedTokens: 80_000, maxTokens: 200_000, at: "2026-01-01T10:00:00Z" });
+  assert.deepEqual(usage.get("a1"), { usedTokens: 80_000, maxTokens: 200_000 });
+  // 40 s later the turn ends: the pill reads at once (no recorder tick in between).
+  clock += 40_000;
+  assert.equal(readsUsage(false, true), true);
+  readings.a1 = { contextWindowUsedTokens: 95_000, contextWindowMaxTokens: 200_000 };
+  await usage.read("a1");
+  assert.deepEqual(usage.get("a1"), { usedTokens: 95_000, maxTokens: 200_000 });
+  assert.deepEqual(fake.calls, ["refresh:a1"]);
+  // A push taken before that read (sent late) doesn't take it back; a newer one does.
+  usage.receive({ agentId: "a1", usedTokens: 90_000, maxTokens: 200_000, at: "2026-01-01T10:00:30Z" });
+  assert.deepEqual(usage.get("a1"), { usedTokens: 95_000, maxTokens: 200_000 });
+  usage.receive({ agentId: "a1", usedTokens: 99_000, maxTokens: 200_000, at: "2026-01-01T10:01:00Z" });
+  assert.deepEqual(usage.get("a1"), { usedTokens: 99_000, maxTokens: 200_000 });
+});
+
+test("visible pills share one subscription per agent, released with the last", () => {
+  const opened: string[] = [];
+  const released: string[] = [];
+  const contract = { name: "smart-session.context.usage" };
+  const client = {
+    paseo: { agents: {} },
+    subscribe(given: unknown, input: { agentId: string }, onEvent: (event: unknown) => void) {
+      assert.equal(given, contract);
+      assert.equal(typeof onEvent, "function");
+      opened.push(input.agentId);
+      return Object.assign(() => { released.push(input.agentId); }, { ready: Promise.resolve() });
+    },
+  };
+  const usage = createAgentUsage(client, contract);
+  const first = usage.follow("a1");
+  const second = usage.follow("a1");
+  const other = usage.follow("a2");
+  assert.deepEqual(opened, ["a1", "a2"]);
+  first();
+  first();
+  assert.deepEqual(released, []);
+  second();
+  assert.deepEqual(released, ["a1"]);
+  assert.deepEqual(usage.following(), ["a2"]);
+  usage.dispose();
+  assert.deepEqual(released, ["a1", "a2"]);
+  other();
+  assert.deepEqual(released, ["a1", "a2"]);
+});
+
+test("no subscription without a contract, on a host without subscribe, or when the daemon refuses", async () => {
+  let calls = 0;
+  const subscribing = { paseo: { agents: {} }, subscribe() { calls += 1; return Object.assign(() => {}, { ready: Promise.reject(new Error("unknown subscription")) }); } };
+  createAgentUsage(subscribing).follow("a1")();
+  assert.equal(calls, 0);
+  createAgentUsage({ paseo: { agents: {} } }, {}).follow("a1")();
+  const refused = createAgentUsage(subscribing, {});
+  const release = refused.follow("a1");
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  assert.equal(calls, 1);
 });

@@ -1,1 +1,2 @@
 - Opening Paseo is lighter on Paseo 0.20 or newer: Smart Session no longer downloads the whole agent list when the app opens. The pill and the sidebar badges read what Paseo already has, and each pill reads only its own session's context.
+- On Paseo 0.20 or newer, the pill's context ring updates about once a minute during a turn and shows the exact value as soon as the turn ends.

@@ -1,4 +1,6 @@
 import { contributeGuard } from "./server/guard/index.ts";
+import { contextUsageSubscription, type ContextUsageEvent } from "./shared/context-push";
+import { contextHub } from "./server/context-push";
 import { zerosubBudgetAccount } from "./server/guard/zerosub.ts";
 import { contributeSessionMcp } from "./server/session-mcp.ts";
 import { contributeHistoryShed } from "./server/history-shed-host.ts";
@@ -182,6 +184,17 @@ export default function contribute(host: PluginServerContext) {
       return { reports: [], lines: [], error: error instanceof Error ? error.message : String(error) };
     }
   });
+
+  // Paseo 0.17.1+ (plugin subscriptions): a visible pill's context, pushed from the recorder's minute reading. An older
+  // daemon can't serve it, and the pill keeps its mount, turn-end and popover reads (`client/agent-usage.ts`).
+  try {
+    (server.handle as unknown as (contract: typeof contextUsageSubscription, handler: (input: { agentId: string }, context: { push(event: ContextUsageEvent): Promise<void>; signal: AbortSignal }) => () => void) => void)(
+      contextUsageSubscription,
+      ({ agentId }, { push }) => contextHub.subscribe(agentId, (event) => void push(event).catch(() => undefined)),
+    );
+  } catch (error) {
+    console.error("[smart-session] context subscription unavailable", String(error));
+  }
 
   server.handle(contextStatus, async ({ agentId }) => {
     try {
