@@ -233,15 +233,17 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     try { contextHub.publish(agents, at); } catch (error) { console.error("[smart-session] context push failed", String(error)); }
     // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
     await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
-    // A background job that ended unheard wakes its agent, from this same listing (`server/silent-jobs.ts`).
+    const moves = await logAccountUse(snapshot, agents).catch((error) => { console.error("[smart-session] could not log account use", String(error)); return []; });
+    // A background job that ended unheard, or work a move cut off, wakes its agent once, from this same listing
+    // (`server/silent-jobs.ts`).
     await silentJobs.observe(agents, {
       enabled: async () => (await readSettings()).wakeOnSilentJobs,
+      movesEnabled: async () => (await readSettings()).wakeAfterMoves,
       held: heldAgents,
       tail: (agentId) => client.fetchAgentTimeline(agentId, { direction: "tail", limit: SILENT_TAIL, projection: "canonical" }),
       send: async (agentId, text) => { await client.sendMessage(agentId, text); },
       log: (line) => console.log(`[smart-session] ${line}`),
-    });
-    await logAccountUse(snapshot, agents).catch((error) => console.error("[smart-session] could not log account use", String(error)));
+    }, Date.now(), moves);
     for (const agent of agents) {
       if (agent.usedTokens === null || agent.maxTokens === null) continue;
       if (lastContext.get(agent.id) === agent.usedTokens) continue;

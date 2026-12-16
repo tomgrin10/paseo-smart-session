@@ -228,6 +228,8 @@ export const SettingsSchema = z.object({
   }),
   /** A background job that ended without its result reaching the agent wakes it once (`shared/silent-jobs.ts`). */
   wakeOnSilentJobs: z.boolean(),
+  /** A ZeroSub move that cut work off is followed by one moved continuation (`a-move-never-drops-work`). */
+  wakeAfterMoves: z.boolean(),
 });
 
 /**

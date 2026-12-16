@@ -105,3 +105,40 @@ export function silentJobsText(count: number): string {
   return `${jobs} ended without a result reaching you (timed out, killed, or lost in a restart). ` +
     "Check what you were waiting on, rerun what you still need, or tell whoever waits on it.";
 }
+
+/**
+ * `a-move-never-drops-work`: a ZeroSub move reopens the session, which cuts off a running turn and ends its background
+ * jobs. ZeroSub continues a turn it moved at a limit with its own prompt; any other move leaves the agent idle mid-task.
+ */
+export interface MovedWork {
+  /** When the move was seen, and when ZeroSub reopened the session (`openedAt`, else the sighting). */
+  readonly at: number;
+  readonly openedAt: number;
+  /** The listing before the move: when it was taken, whether a turn ran, and how many jobs were live. */
+  readonly since: number;
+  readonly wasRunning: boolean;
+  readonly jobs: number;
+  /** The agent's last message before the move: a new one (ZeroSub's continue, a person) means someone carried on. */
+  readonly lastUserMessageAt: string | null;
+}
+
+/** What the move cut off, from the agent's timeline tail: the turn (still mid-way at the reopen) and unheard jobs. */
+export function movedLoss(page: unknown, move: MovedWork): { turn: boolean; jobs: number } {
+  const entries = ((page as { entries?: readonly { timestamp?: unknown; item?: Record<string, unknown> }[] } | null)?.entries ?? [])
+    .map((entry) => ({ at: typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN, type: entry.item?.type }))
+    .filter((entry) => Number.isFinite(entry.at));
+  const before = entries.filter((entry) => entry.at <= move.openedAt).at(-1);
+  const wentOn = entries.some((entry) => entry.at > move.openedAt && entry.type === "assistant_message");
+  const turn = move.wasRunning && !wentOn && before !== undefined && before.type !== "assistant_message";
+  return { turn, jobs: Math.max(0, move.jobs - accountedEnds(page, move.since)) };
+}
+
+/** The one message after a move that cut work off. */
+export function movedText(loss: { turn: boolean; jobs: number }): string {
+  const what = [
+    loss.turn ? "cut off your turn mid-way" : null,
+    loss.jobs > 0 ? `ended ${loss.jobs === 1 ? "a background job" : `${loss.jobs} background jobs`} of yours` : null,
+  ].filter(Boolean).join(" and ");
+  return `This session was moved to another account, which restarted it and ${what}. ` +
+    "Check what was interrupted before retrying it, then continue the task and rerun any job you still need.";
+}
