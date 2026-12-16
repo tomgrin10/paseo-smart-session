@@ -1,0 +1,3 @@
+- Smart Compact now replaces Claude Code's own auto-compact in the sessions it manages: an enrolled Claude session is never compacted mechanically, only by its own request or by Smart Session.
+- A session that keeps going past the last-resort line (93% of a small window, 55% of a large one) is compacted by Smart Session when its turn ends, with its task state attached, even after the agent put it off.
+- A compaction queued before a restart or a machine reset is no longer dropped: it waits for the session to come back and goes out then.

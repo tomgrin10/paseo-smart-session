@@ -43,7 +43,7 @@ export async function dueTurnEnds(settings: IdleCompactSettings, now = Date.now(
 }
 
 /** Agents Session Guard holds now. Unreadable state holds everyone: never compact a session that may be held. */
-async function heldAgents(): Promise<Set<string> | "all"> {
+export async function heldAgents(): Promise<Set<string> | "all"> {
   try {
     const state = await new Store(guardDataDir()).read();
     return new Set(state.pauses.filter((pause) => pause.settledAt === null && isPending(pause)).map((pause) => pause.agentId));

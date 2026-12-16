@@ -9,7 +9,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { cancelledError, confirmation, retryRequest, retryVerdict, type Cancellation, type CompactionRequest, type RetryVerdict } from "../shared/governor.ts";
+import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
+
+import { cancelledError, confirmation, LEGACY_GONE, LOST_CAP_MS, retryRequest, retryVerdict, type Cancellation, type CompactionRequest, type RetryVerdict } from "../shared/governor.ts";
 import { dataDir } from "./store.ts";
 
 const queuePath = () => join(dataDir(), "compactions.json");
@@ -87,7 +89,7 @@ export const queue = {
     continueAfterCompaction: boolean;
     continuationMessage: string | null;
     /** `idle-cache` for "Compact before the prompt cache expires"; absent for an agent's own request. */
-    origin?: "idle-cache";
+    origin?: "idle-cache" | "last-resort";
   }): Promise<{ request: CompactionRequest; joined: boolean }> =>
     serialize(async () => {
       const items = await readAll();
@@ -164,24 +166,48 @@ export const queue = {
     }),
 
   /**
-   * A request interrupted mid-send is failed, never retried.
+   * Re-queues, at startup, what a restart or a VM reset cost (`smart-session-owns-compaction`).
    *
-   * `/compact` is destructive and not idempotent: sending a second one after a
-   * restart could discard a context the first one already summarized. Failing
-   * closed costs one compaction; retrying could cost the task.
+   * - A send the restart cut off (`sending`): if the session recorded a compaction after the row was claimed, the
+   *   `/compact` arrived and ran, and the row is settled as delivered and confirmed. Otherwise it goes back to `pending`
+   *   with `recoveredAt`; the tick checks again before sending it (`recoveredLanded`), so a `/compact` that is still
+   *   running after a plugin reload, or landed meanwhile, is never sent twice. After a VM reset no process survives to
+   *   run it, so nothing ran and it must go again.
+   * - A row an earlier version failed as gone (`LEGACY_GONE`) because the restart listed its session closed or not at
+   *   all: back to `pending`, within `LOST_CAP_MS`, when it is the agent's newest row and no compaction followed it.
+   *
+   * Returns how many rows it changed.
    */
-  recoverInterrupted: (): Promise<number> =>
+  recoverLost: (now = Date.now()): Promise<number> =>
     serialize(async () => {
       const items = await readAll();
+      const events = await readCompactionEvents();
       let count = 0;
+      const at = new Date(now).toISOString();
       for (const item of items) {
-        if (item.state !== "sending") continue;
-        item.state = "failed";
-        item.error = "The plugin stopped while sending; not retried, because a second /compact is destructive.";
-        item.settledAt = new Date().toISOString();
+        const since = Date.parse(item.createdAt);
+        const ran = compactedAfter(events, item.agentId, since);
+        if (item.state === "sending") {
+          Object.assign(item, ran !== null
+            ? { state: "sent", settledAt: ran, confirmedAt: ran }
+            : { state: "pending", recoveredAt: at });
+          count += 1;
+          continue;
+        }
+        if (item.state !== "failed" || item.error !== LEGACY_GONE || now - since > LOST_CAP_MS || ran !== null) continue;
+        if (items.some((other) => other.agentId === item.agentId && other.id !== item.id && Date.parse(other.createdAt) > since)) continue;
+        Object.assign(item, { state: "pending", error: null, settledAt: null, recoveredAt: at });
         count += 1;
       }
       if (count > 0) await writeAll(items);
       return count;
     }),
 };
+
+/** When the session's hooks recorded a compaction after `since`, or null. */
+export function compactedAfter(events: readonly CompactionEvent[], agentId: string, since: number): string | null {
+  const record = events.find((event) => event.agentId === agentId
+    && (event.event === "PostCompact" || event.event === "SessionStart")
+    && typeof event.at === "string" && Date.parse(event.at) >= since);
+  return record === undefined ? null : (record.at as string);
+}
