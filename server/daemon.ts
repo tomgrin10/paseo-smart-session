@@ -294,6 +294,10 @@ export interface AgentRow {
   readonly labels?: Readonly<Record<string, string>>;
   readonly lastUserMessageAt?: string | null;
   readonly archivedAt?: string | null;
+  /** Paseo's `backgroundWork.count` (shells and monitors left running); null from a daemon that predates it. */
+  readonly backgroundCount?: number | null;
+  /** The daemon's last update to the agent. */
+  readonly updatedAt?: string | null;
 }
 
 /**
@@ -316,6 +320,8 @@ export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
         labels?: Record<string, string>;
         lastUserMessageAt?: string | null;
         archivedAt?: string | null;
+        updatedAt?: string | null;
+        backgroundWork?: { count?: number };
         lastUsage?: {
           contextWindowUsedTokens?: number;
           contextWindowMaxTokens?: number;
@@ -343,6 +349,8 @@ export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
       labels: agent.labels ?? {},
       lastUserMessageAt: agent.lastUserMessageAt ?? null,
       archivedAt: agent.archivedAt ?? null,
+      backgroundCount: typeof agent.backgroundWork?.count === "number" ? agent.backgroundWork.count : null,
+      updatedAt: agent.updatedAt ?? null,
     });
   }
   return rows;

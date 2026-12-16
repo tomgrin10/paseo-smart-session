@@ -226,6 +226,8 @@ export const SettingsSchema = z.object({
     cacheLifetime: z.enum(["auto", "5m", "1h"]),
     minTokens: z.number(),
   }),
+  /** A background job that ended without its result reaching the agent wakes it once (`shared/silent-jobs.ts`). */
+  wakeOnSilentJobs: z.boolean(),
 });
 
 /**

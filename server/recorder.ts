@@ -20,6 +20,10 @@ import { listReports } from "./builtin-usage.ts";
 import { forgetAccountUse, logAccountUse } from "./account-log.ts";
 import { readAgents, readProviderUsage, withDaemon } from "./daemon.ts";
 import { queueLastResort } from "./last-resort.ts";
+import { heldAgents } from "./idle-compact.ts";
+import { readSettings } from "./settings.ts";
+import { silentJobs } from "./silent-jobs.ts";
+import { SILENT_TAIL } from "../shared/silent-jobs.ts";
 import { contextHub } from "./context-push.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { onUsageListing } from "./usage-source.ts";
@@ -229,6 +233,14 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     try { contextHub.publish(agents, at); } catch (error) { console.error("[smart-session] context push failed", String(error)); }
     // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
     await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
+    // A background job that ended unheard wakes its agent, from this same listing (`server/silent-jobs.ts`).
+    await silentJobs.observe(agents, {
+      enabled: async () => (await readSettings()).wakeOnSilentJobs,
+      held: heldAgents,
+      tail: (agentId) => client.fetchAgentTimeline(agentId, { direction: "tail", limit: SILENT_TAIL, projection: "canonical" }),
+      send: async (agentId, text) => { await client.sendMessage(agentId, text); },
+      log: (line) => console.log(`[smart-session] ${line}`),
+    });
     await logAccountUse(snapshot, agents).catch((error) => console.error("[smart-session] could not log account use", String(error)));
     for (const agent of agents) {
       if (agent.usedTokens === null || agent.maxTokens === null) continue;

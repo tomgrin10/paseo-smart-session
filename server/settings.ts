@@ -98,6 +98,11 @@ export interface Settings {
    * the agent did not ask for.
    */
   readonly idleCompact: IdleCompactSettings;
+  /**
+   * `every-background-job-reports-its-outcome`: an agent whose background job ended without its result reaching it gets
+   * one short message (`server/silent-jobs.ts`). On by default; false turns it off (kill switch).
+   */
+  readonly wakeOnSilentJobs: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -114,6 +119,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shedThresholds: DEFAULT_SHED_THRESHOLDS,
   accountsReport: DEFAULT_REPORT_SETTINGS,
   idleCompact: DEFAULT_IDLE_COMPACT,
+  wakeOnSilentJobs: true,
 };
 
 const filePath = () => join(dataDir(), "settings.json");
@@ -141,6 +147,7 @@ export async function readSettings(): Promise<Settings> {
       shedThresholds: normalizeShedThresholds(raw.shedThresholds),
       accountsReport: normalizeReportSettings(raw.accountsReport),
       idleCompact: normalizeIdleCompact(raw.idleCompact),
+      wakeOnSilentJobs: raw.wakeOnSilentJobs !== false,
     };
   } catch {
     cached = DEFAULT_SETTINGS;
@@ -164,6 +171,7 @@ export async function writeSettings(patch: Partial<Settings>): Promise<Settings>
     shedThresholds: normalizeShedThresholds(next.shedThresholds),
     accountsReport: normalizeReportSettings(next.accountsReport),
     idleCompact: normalizeIdleCompact(next.idleCompact),
+    wakeOnSilentJobs: next.wakeOnSilentJobs !== false,
   };
   await mkdir(dataDir(), { recursive: true });
   const target = filePath();
