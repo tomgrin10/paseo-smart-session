@@ -30,6 +30,7 @@ import {
   writePending,
 } from "./pointer.mjs";
 import { resetLedger } from "./asks.mjs";
+import { recordSummaryItems } from "../server/hooklib/summary-items.mjs";
 
 /**
  * How recently SessionStart must have spoken for PostCompact to stay quiet.
@@ -115,6 +116,9 @@ async function main() {
   // session that fills up again is entitled to be asked again.
   resetLedger(sessionId);
   recordCompaction(event, eventName, age);
+  // The new summary's pending items, checked when the next compaction is asked for
+  // (`no-pending-item-lives-only-in-a-summary`). Never throws.
+  if (eventName === "PostCompact") recordSummaryItems(process.env.PASEO_AGENT_ID, event.compact_summary);
 
   if (eventName !== "SessionStart") {
     // PostCompact cannot speak. Leave the note for whoever can — unless
