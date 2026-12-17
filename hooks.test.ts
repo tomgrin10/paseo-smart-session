@@ -34,7 +34,8 @@ async function runHook(
   env: Record<string, string> = {},
 ): Promise<string> {
   const child = execFileAsync(process.execPath, [script], {
-    env: { ...process.env, PASEO_HOME: env.PASEO_HOME ?? mkdtempSync(join(tmpdir(), "ss-hook-")), ...env },
+    // A closed port: the compaction hook's Follow-up read (`open-tasks-survive-compaction`) never reaches a live daemon.
+    env: { ...process.env, PASEO_DAEMON_URL: "ws://127.0.0.1:9/ws", PASEO_HOME: env.PASEO_HOME ?? mkdtempSync(join(tmpdir(), "ss-hook-")), ...env },
   });
   child.child.stdin?.end(JSON.stringify(event));
   const { stdout } = await child;

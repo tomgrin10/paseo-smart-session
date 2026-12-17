@@ -335,6 +335,8 @@ export const requestCompaction = defineRpc({
     request: CompactionRequestSchema,
     joined: z.boolean().optional(),
     unmapped: z.array(z.object({ text: z.string(), group: z.string().nullable() })).optional(),
+    // `undisposed`: developer turns Follow-up has no task for yet, each named once (`open-tasks-survive-compaction`).
+    undisposed: z.array(z.object({ turn: z.string(), at: z.string(), words: z.string() })).optional(),
   }),
 });
 

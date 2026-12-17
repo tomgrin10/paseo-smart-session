@@ -108,6 +108,12 @@ export interface Settings {
    * moved continuation once the agent is idle (`server/silent-jobs.ts`). On by default; false turns it off.
    */
   readonly wakeAfterMoves: boolean;
+  /**
+   * `open-tasks-survive-compaction`: the post-compaction pointer lists the agent's open Follow-up tasks, and
+   * `request_compaction` names developer turns with no task yet (`server/hooklib/open-work.mjs`). On by default; false
+   * turns both off. Nothing changes without Follow-up either way.
+   */
+  readonly compactionTasks: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -126,6 +132,7 @@ export const DEFAULT_SETTINGS: Settings = {
   idleCompact: DEFAULT_IDLE_COMPACT,
   wakeOnSilentJobs: true,
   wakeAfterMoves: true,
+  compactionTasks: true,
 };
 
 const filePath = () => join(dataDir(), "settings.json");
@@ -155,6 +162,7 @@ export async function readSettings(): Promise<Settings> {
       idleCompact: normalizeIdleCompact(raw.idleCompact),
       wakeOnSilentJobs: raw.wakeOnSilentJobs !== false,
       wakeAfterMoves: raw.wakeAfterMoves !== false,
+      compactionTasks: raw.compactionTasks !== false,
     };
   } catch {
     cached = DEFAULT_SETTINGS;
@@ -180,6 +188,7 @@ export async function writeSettings(patch: Partial<Settings>): Promise<Settings>
     idleCompact: normalizeIdleCompact(next.idleCompact),
     wakeOnSilentJobs: next.wakeOnSilentJobs !== false,
     wakeAfterMoves: next.wakeAfterMoves !== false,
+    compactionTasks: next.compactionTasks !== false,
   };
   await mkdir(dataDir(), { recursive: true });
   const target = filePath();

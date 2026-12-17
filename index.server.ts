@@ -57,7 +57,7 @@ import { effectiveAt } from "./shared/usage.ts";
 import "./server/recorder.ts";
 // Same: the governor owns the compaction queue and its delivery timer.
 import { queue } from "./server/governor.ts";
-import { unmappedForRequest } from "./server/unmapped-items.ts";
+import { undisposedForRequest, unmappedForRequest } from "./server/unmapped-items.ts";
 // Same again: this one registers the plugin's hooks with Claude Code on load. The
 // `Stop` hook is what asks a session to compact itself, so an install without it
 // reports "on" and does nothing at all.
@@ -290,7 +290,9 @@ export default function contribute(host: PluginServerContext) {
         continuationMessage: continueAfterCompaction === false ? null : (continuationMessage ?? null),
       });
       // The last summary's pending items with no other home, shown once (`no-pending-item-lives-only-in-a-summary`).
-      return { ...result, unmapped: await unmappedForRequest(agentId, statePath ?? null) };
+      // Developer turns with no Follow-up task yet, named once, as advice (`open-tasks-survive-compaction`).
+      const [unmapped, undisposed] = await Promise.all([unmappedForRequest(agentId, statePath ?? null), undisposedForRequest(agentId)]);
+      return { ...result, unmapped, undisposed };
     },
   );
 

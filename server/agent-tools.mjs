@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { named, readSettings } from "./hooklib/context.mjs";
 export { named };
 import { defer, readLedger } from "./hooklib/asks.mjs";
+import { undisposedLines } from "./hooklib/open-work.mjs";
 import { LARGE_FILE_BYTES, appendArchive, applyCheckpoint, archivePath, byteLength, parseState, renderState } from "./hooklib/state.mjs";
 
 /** The tools that act on the calling session and need its agent id. */
@@ -465,6 +466,7 @@ export function agentTools(context) {
           );
         }
         lines.push(...unmappedLines(result.unmapped));
+        lines.push(...undisposedLines(result.undisposed));
         return lines.join("\n");
       },
     },
