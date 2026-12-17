@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 
 import { PluginUnreachableError, pluginCaller, type CallPlugin } from "./call-plugin/index.ts";
 import { withDaemon } from "./daemon.ts";
-import { markSurfaced, unmappedItems } from "./hooklib/summary-items.mjs";
+import { markSurfaced, readSummaryItems, unmappedItems } from "./hooklib/summary-items.mjs";
+import { compactionTasksOn, FOLLOW_UP, OPEN_WORK_METHOD, readOpenWork } from "./hooklib/open-work.mjs";
 
 export interface UnmappedItem {
   text: string;
@@ -63,6 +64,33 @@ export async function unmappedForRequest(agentId: string, statePath: string | nu
     const items = unmappedItems(agentId, places);
     markSurfaced(agentId, items.map((item) => item.key));
     return items.map(({ text, group }) => ({ text, group }));
+  } catch {
+    return [];
+  }
+}
+
+export interface UndisposedTurn {
+  turn: string;
+  at: string;
+  words: string;
+}
+
+/**
+ * `open-tasks-survive-compaction`, the request half: the developer turns Follow-up has no task or answer for, each
+ * named once (marked surfaced under `turn:<id>@<at>` beside the summary items), so the agent records them before the
+ * compaction. Advice only: nothing here holds the request. Only an `ok` answer counts; `absent`/`unknown` (no
+ * Follow-up, an older one, no connection) or `compactionTasks` off is none. Never throws.
+ */
+export async function undisposedForRequest(agentId: string, callPlugin: CallPlugin | undefined = followUpCaller): Promise<UndisposedTurn[]> {
+  try {
+    if (callPlugin === undefined || !compactionTasksOn()) return [];
+    const answer = await callPlugin(FOLLOW_UP, OPEN_WORK_METHOD, { agentId });
+    if (answer.status !== "ok") return [];
+    const turns = readOpenWork(answer.value)?.undisposed ?? [];
+    const shown = new Set(readSummaryItems(agentId).surfaced);
+    const fresh = turns.filter((turn) => !shown.has(`turn:${turn.turn}@${turn.at}`));
+    markSurfaced(agentId, fresh.map((turn) => `turn:${turn.turn}@${turn.at}`));
+    return fresh;
   } catch {
     return [];
   }

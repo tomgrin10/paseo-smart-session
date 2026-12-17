@@ -230,6 +230,8 @@ export const SettingsSchema = z.object({
   wakeOnSilentJobs: z.boolean(),
   /** A ZeroSub move that cut work off is followed by one moved continuation (`a-move-never-drops-work`). */
   wakeAfterMoves: z.boolean(),
+  /** The post-compaction note lists the agent's open Follow-up tasks; request_compaction names requests with no task. */
+  compactionTasks: z.boolean(),
 });
 
 /**

@@ -487,6 +487,25 @@
   ends. Last-resort and `idle-cache` compactions have no agent turn to record in and list nothing. Root cause it fixes
   (2026-12): items that lived only in a summary's "waiting on the user" or "later" list, with no task, faded after
   three to five compactions. Tests: `summary-items.test.ts`.
+- **Invariant (`open-tasks-survive-compaction`): the first turn after a compaction sees every open task the agent owns,
+  and a requested compaction names the developer requests that have no task yet.** A summary is a cache; Follow-up's
+  task list is the record. `hooks/post-compact.mjs` hands each event to `handleCompactEvent`
+  (`server/hooklib/compact-event.mjs`); on the path that says or queues the pointer it makes one read,
+  `follow.agent-open-work` on Follow-up (`fetchOpenWork`, `server/hooklib/open-work.mjs`, through
+  `server/hooklib/daemon.mjs` with the plugin id, `OPEN_WORK_TIMEOUT_MS` 3 s), and appends `openTasksBlock`: the open
+  tasks the agent owns, is linked to or holds as main (id, status, title; the rest as a count), at most
+  `OPEN_WORK_MAX_BYTES` (1.5 KB), checked field by field (`readOpenWork`). Any failure, no answer, no tasks, no agent
+  id, or `compactionTasks` off leaves the pointer exactly as it was; the hook exits once it has written, so an open
+  socket never holds it past its timeout. On `request_compaction` (`undisposedForRequest`, `server/unmapped-items.ts`,
+  kit `call-plugin`) the same read's `undisposed` turns (Follow-up's pending list of developer requests with no task,
+  `every-developer-turn-has-a-disposition` there) go in the reply (`undisposedLines`): record each as a task or mark it
+  answered. Advice, never a refusal: the compaction is queued as before, the text never reads as a stop, and each
+  turn is named once (marked `surfaced` as `turn:<id>@<at>` in `summary-items/<agentId>.json`). Only an `ok` answer
+  counts (`attention-works-without-follow-up`). `compactionTasks` (settings.json, default on) turns both off. Root
+  cause it insures against (2026-12): asks lived only in the summary and the state file, both agent-written; the
+  replay found no provable loss in 220 compactions, but nothing measured it. Tests:
+  `open-tasks-survive-compaction.test.ts` (a forced compaction with a fake Follow-up read, the real hook with none to
+  reach).
 - **Invariant: one `/compact` in flight per agent.** An agent has at most one `pending` request: `queue.add` joins
   the one already waiting (its own earlier ask, or a retry `settleCancelled` queued) with the newest reason, state path
   and continuation, keeps its id, `attempt` and `retryOf`, and `request_compaction` tells the agent it joined. The tick

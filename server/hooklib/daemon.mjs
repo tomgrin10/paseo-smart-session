@@ -108,7 +108,8 @@ export function daemonUrl() {
   return DEFAULT_DAEMON_URL;
 }
 
-export async function callPlugin(method, input) {
+/** One RPC on this plugin, or on another one (`pluginId`, e.g. Follow-up's read around a compaction). */
+export async function callPlugin(method, input, pluginId = PLUGIN_ID) {
   const { DaemonClient } = await loadDaemonClient();
   const password = await resolveDaemonPassword();
   const client = new DaemonClient({
@@ -122,7 +123,7 @@ export async function callPlugin(method, input) {
   });
   await client.connect();
   try {
-    return await client.invokePluginRpc(PLUGIN_ID, method, input);
+    return await client.invokePluginRpc(pluginId, method, input);
   } finally {
     try {
       await client.close();
