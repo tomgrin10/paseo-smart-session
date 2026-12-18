@@ -693,6 +693,20 @@ test("a full weekly window alone does not stop a running turn before the provide
     windows: [{ id: "five_hour", usedPct: 40, resetsAt: iso(end) }, { id: "seven_day", usedPct: 100, resetsAt: iso(end + 48 * 3600_000) }] }] });
   await f.engine.tick(); assert.deepEqual(f.calls.stopped, []); assert.equal((await f.store.read()).pauses.length, 0);
 });
+test("background-restart: the guard pass continues an idle session whose background agents a daemon restart stopped", async t => {
+  const f = await nativeFixture(t); let daemon = "boot:daemon-one"; let busy = true;
+  f.native.controller.daemonIdentity = async () => daemon;
+  f.client.listProviderSubagents = async () => ({ subagents: busy ? [{ status: "running" }] : [] });
+  f.usage({ fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available", windows: [{ id: "five_hour", usedPct: 20, resetsAt: iso(end) }] }] });
+  f.agents[0].status = "idle"; f.agents[0].activeTurn = null;
+  await f.engine.tick(); assert.deepEqual(f.calls.sent, []);
+  await f.engine.stop(); daemon = "boot:daemon-two"; busy = false; f.agents[0].status = "closed";
+  const restarted = new Engine(new Store(f.store.directory), async () => policyOf(), async work => work(f.client), () => base + 60_000, f.native.controller);
+  await restarted.recover(); await restarted.tick();
+  assert.deepEqual(f.calls.sent, ["a"]);
+  await restarted.tick(); assert.deepEqual(f.calls.sent, ["a"]);
+  await restarted.stop();
+});
 test("a running session at the limit whose native ownership can't be confirmed is still paused, in the foreground", async t => {
   // Live 2026-11-11: two provider processes carried the agent's id, discover() returned null,
   // and the session ran on past the limit with no pause at all.

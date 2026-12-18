@@ -1,0 +1,1 @@
+- A session that was idle while its background agents worked is now continued once after the Paseo daemon restarts under it (for example after running out of memory). Before, it sat stopped until you noticed.
