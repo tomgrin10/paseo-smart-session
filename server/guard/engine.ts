@@ -16,6 +16,7 @@ export type ReadUsage = (client: GuardClient) => Promise<Usage>;
 export type ReadAccounts = (usage: Usage, policy: Policy) => Promise<AccountView | null>;
 import type { AccountView } from "../../shared/guard/zerosub.ts";
 import { QUOTA_FAILURE } from "../../shared/guard/transient.ts";
+import { BackgroundRestart } from "./background-restart.ts";
 import {
   isPending, protects, resetReady, sessionWindow, timestamp, usedPct,
   type Agent, type Pause, type Policy, type State, type Usage,
@@ -203,7 +204,9 @@ export class Engine {
     this.publish = publish;
     this.readUsage = readUsage;
     this.readAccounts = readAccounts;
+    this.backgroundRestart = new BackgroundRestart(store.directory, now, line => this.trace(line));
   }
+  private readonly backgroundRestart: BackgroundRestart;
 
   private async save(state: State) {
     // The quota action is durable first. A timeline failure must never undo it
@@ -772,6 +775,11 @@ export class Engine {
       const nativeRunning = async (id: string) => client.listProviderSubagents
         ? (await client.listProviderSubagents(id)).subagents.some(s => s.status === "running") : false;
       let changed = false;
+      // `background-restart`: an idle session whose background agents a daemon restart stopped.
+      if (policy.retryTransientErrors) {
+        try { await this.backgroundRestart.pass(client, agents, currentDaemon, id => state.pauses.some(p => p.agentId === id && isPending(p))); }
+        catch { /* Never let it stop a guard pass. */ }
+      }
       // A quota response already in flight at SIGSTOP can arrive after SIGCONT.
       // Recover only that same failed native turn, once, using its original
       // reset anchor; unrelated errors and newer user work remain untouched.

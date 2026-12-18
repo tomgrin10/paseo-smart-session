@@ -27,6 +27,10 @@ Turn the switch off to cancel pending retries. Reloading the plugin also clears 
 
 Recovery uses its own lazy lock under `session-guard/transient-recovery/`, so duplicate Smart Session installs cannot retry together. No timer or lock is created until an observed working turn fails transiently. Each send is recorded in the existing Guard trace as `transient-resume`, with agent id, timestamp, error class, try number and delivery result, never the error body. Guard currently has no direct reporting path to Follow-up.
 
+### Background work stopped by a daemon restart
+
+A session that started background agents and ended its turn is idle while they work. If the Paseo daemon restarts then (an out-of-memory kill, an update), the background agents stop with it, and Paseo's own `agents.resumeOnStartup` doesn't help: it resumes only sessions whose turn was running. With **Retry transient API errors** on and Session Guard running, each pass notes which idle sessions have running background agents. On the first pass under a new daemon, a session noted within the last ten minutes, with no new message since, not archived, not held and not waiting on a permission, gets one continuation that asks it to check how far each background agent got and resume the unfinished ones. A session Paseo closed for being idle, with no restart, is never woken. Each send is traced as `background-restart`.
+
 ## Holding until the reset
 
 While a protected session's account is at or over the pause threshold, no turn runs in it unless you explicitly resume it. The pause is a hold:
