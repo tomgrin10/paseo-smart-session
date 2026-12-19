@@ -617,8 +617,9 @@
 - Session Guard does speak to agents, separately from Smart Compact: it interrupts a turn
   (`cancelAgent`), suspends and resumes provider process trees with `SIGSTOP`/`SIGCONT` on Linux, and
   sends the configured continuation after a confirmed reset, the **Resume now** message a person
-  asked for, and a short continuation after a confirmed transient API failure of an observed working
-  turn. It never compacts, never retries an unconfirmed send,
+  asked for, a short continuation after a confirmed transient API failure of an observed working
+  turn, and one continuation to an idle session whose background agents a daemon restart stopped
+  (`background-restart`). It never compacts, never retries an unconfirmed send,
   and never sends into a session whose user message or turn changed.
 - **Invariant: while a protected session's account is at or over the pause threshold, no turn runs
   in it unless a person explicitly resumes it** (Resume now, Release, Release and turn off, the
@@ -637,6 +638,16 @@
 - A shared-resource run marked by `HARNESS_SLOT_HELD` or a `harness-slot` ancestor,
   including descendants that clear the marker, must stay runnable during a quota pause so it
   can finish and release its lock. Never journal excluded workers as suspended or resume them.
+- **Invariant (`background-restart`): a daemon restart never strands an idle session's background agents.** Paseo's
+  `agents.resumeOnStartup` resumes only sessions whose turn was running, so a session that launched background agents
+  and went idle sat stopped after an out-of-memory restart until a person noticed (2026-12, 17 hours). With
+  `retryTransientErrors` on, each guard pass (`server/guard/background-restart.ts`) notes idle sessions with running
+  provider subagents in `session-guard/background-restart.json` with the daemon identity; the first pass under a new
+  identity sends `BACKGROUND_RESTART_TEXT` once to each one noted within `BACKGROUND_RECENT_MS` (10 min) whose last
+  user message, provider and archive state are unchanged, with no pending permission and no hold. Journaled before
+  sending, so a crash mid-send never sends twice. A close with no new identity (the idle collector) never sends, and a
+  session seen running is dropped (resumeOnStartup's). Tests: `background-restart.test.ts`, and the wiring in
+  `guard-engine.test.ts`.
 - **Invariant: a transient API error never strands a working agent; nothing dormant is woken.**
   `retryTransientErrors` is on by default and independent of quota pausing. Only a matching live
   turn-start/failed-turn pair establishes unfinished work. `shared/guard/transient.ts` owns ordered
