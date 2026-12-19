@@ -264,20 +264,51 @@
 - Enrolment is resolved in `server/settings.ts`: an explicit answer in `enrolment.json` outranks the
   state-file inference in both directions. Toggling is read-modify-write over one file, so it goes
   through the serializer — concurrent toggles otherwise lose one another.
-- `client/agents.ts` owns the one agent directory every composer pill reads. It must be an owned
-  `agents.list({ subscribe: {}, signal })` observation; bare `agents.subscribe()` only listens
-  locally and does not discover new agents (`RESEARCH.md` §5.1). Do not open a second one for a new
-  pill: `check-bundles.mjs` asserts the observation is released exactly once.
+- **Invariant (`client-no-full-listing`): the client bundle never opens a full agent or workspace listing on mount;
+  it reads the host's client state.** On Paseo 0.20+ (`hostAgentState` in `client/host-agents.ts`: `addComposerPillItem`,
+  `ComposerPill` and the `useAgent`/`useAgents` hooks, all feature-detected) the pill is one `addComposerPillItem`
+  that the host mounts per visible composer, and it and the row badges read the host's replica-backed agent state.
+  The one field that state lacks, an agent's `lastUsage`, comes two ways, newest reading wins (`client/agent-usage.ts`).
+  **Pushed:** while a pill is visible it subscribes to `smart-session.context.usage` (`shared/context-push.ts`; one
+  subscription per agent, released when the last pill of that agent hides or unmounts). The server re-sends the reading
+  the recorder's existing minute tick already took (`contextHub.publish` right after its one `readAgents`), only when
+  that agent's reading changed (`server/context-push.ts`). It never reads the daemon for it, and it has no timer.
+  **Read:** one `agents.ref(id).refresh()` for that agent when its pill mounts, when its turn ends (so the final value
+  shows at once, not up to a minute later) and when its popover opens (`readsUsage`). An older push never replaces a
+  newer read. Between readings the ring shows the last one: during a turn it moves in steps of up to a minute; at turn
+  end it is exact. A daemon without plugin subscriptions (before 0.17.1) refuses the subscription, and only the reads
+  remain. No poll anywhere: `agent-usage.test.ts` fails on a timer in these files, and `context-push.test.ts` fails if
+  the push makes its own daemon read. Anything else that truly needs a whole list opens it only while that UI is shown
+  and releases it when it closes. Root cause it fixes (2026-12-15): every app open sent `agents.list({ subscribe: {} })`
+  for the composer pills, a full directory download (358 KB at 760 agents) on the same socket and daemon thread as the
+  workspace being opened, while Paseo's own lists came from its cache. `check-bundles.mjs` runs the client as a 0.20+
+  host and fails on any `agents.list` or `workspaces.list`; `agent-usage.test.ts` and `context-push.test.ts` pin the one-agent read, the push and that nothing polls.
+- **Invariant (`push-before-poll`): a client reading the server can push is pushed, and polled only while it can't
+  be.** The display document (`smart-session.display.feed`, from the server's settings subscription) and the guard
+  status (`smart-session.guard.status-feed`, after each governor pass and each action; `checkedAt` alone pushes
+  nothing) are served by `ValueFeed`/`serveFeed` (`server/feed.ts`: one read per change, pushed only to subscribers whose
+  last value differs, no timer). The client opens each through `openFeed` (`client/feed.ts`): while it is acknowledged
+  the 5 s poll is off; when it closes (a plugin reload restarts the worker) or the host refuses it (before 0.17.1, or an
+  older worker mid-reload) the client reads at once, polls as before and subscribes again (1 s for 15 tries, then
+  backing off to 30 s). The chat's pause card reads the bundle's one status store (`client/guard/status.ts`), never a
+  poll of its own. Root cause it fixes (2026-12-16): the sidebar row and every live pause card in view each read the
+  server every 5 s while the app was open, though both values change only on a write or a pass. `push-feeds.test.ts`
+  runs the real feeds over a fake host: a change shows with no poll RPC, also after a reload, and the fallback polls;
+  `guard-host.test.ts` ("push-before-poll") pins what the guard pushes.
+- `client/agents.ts` owns the agent directory older hosts (before 0.20) still need, because a registration per agent
+  needs every agent's workspace. It must be an owned `agents.list({ subscribe: {}, signal })` observation; bare
+  `agents.subscribe()` only listens locally and does not discover new agents (`RESEARCH.md` §5.1). Do not open a
+  second one for a new pill: `check-bundles.mjs` asserts the observation is released exactly once.
 - `client/pill.tsx` owns Smart Session's one composer pill, `client/pill-view.ts` what it says (plain
   functions, tested in `pill.test.ts`), `client/pill-store.ts` its Smart Compact state and
-  `client/guard/status.ts` its protection state (one `smart-session.guard.status` poll per bundle). Pill state lives in
+  `client/guard/status.ts` its protection state (one `smart-session.guard.status` reading per bundle, pushed or polled: `push-before-poll`). Pill state lives in
   a module-level store because the pill, its popover, the Command Center item and the screens are
   all in the one client bundle; that is what makes a toggle redraw immediately instead of waiting out
   a poll. A registration bakes in the workspace and cannot be patched, so an agent that moves
   workspace needs a new one, and one that closes must be dropped. The pill is a context ring (the
   arc is the session's context, the ticks its two compact lines, muted when the session is not enrolled)
-  with the percentage as its label; context comes from the shared agent directory's `lastUsage`, so
-  it moves every turn without a poll of its own. Pressing it opens `client/popover.tsx`: context,
+  with the percentage as its label; context comes from the agent's `lastUsage` (on 0.20+ pushed from the server's minute
+  reading and read at mount, turn end and popover open, above; before 0.20 live from the shared agent directory). Pressing it opens `client/popover.tsx`: context,
   compact lines, task state, last compaction, the enrolment switch and the per-session **Pause at the
   limit** switch. While this process governs a pending pause for the session, the pill becomes the
   pause (amber glyph, "Resumes 5:58 PM") and its popover leads with it; that pill is registered even
@@ -287,7 +318,7 @@
 - Views are screens, not surfaces: `addScreen("overview")` titled **Smart Session**, which holds the
   paused sessions (`params.focus = "paused"` opens it at that list), plus `paused-sessions`, kept as
   the overview opened at that list so old links still land, and the `addSidebarHeaderItem` row
-  (trailing the session window's use, or the paused count from the status poll through
+  (trailing the session window's use, or the paused count from the status reading through
   `client/live.ts`). Settings are one screen, id `smart-compact` (the old first page's id, so links
   to it still land), titled **Settings**; ids live in `client/screens.ts`. `check-bundles.mjs` refuses
   `addSurface`, whose header shows the raw id, and a second settings screen.
@@ -335,9 +366,10 @@
   that name with its own thresholds, and borrowing it makes the pill read as a switch for that one.
   `RESEARCH.md` §4.1 and `PLAN.md` do mean Claude Code's feature when they say auto-compact; leave
   those alone.
-- **Compaction is always agent-mandated.** Nothing in this plugin may decide that a session should be
-  compacted; `queue.add` is reached only from an agent's `request_compaction`, a person, or the one setting a person
-  turns on for it, "Compact before the prompt cache expires" (`idle-cache`, below). The ask
+- **Compaction is agent-mandated, with one last resort.** Nothing in this plugin may decide that a session should be
+  compacted, except the last resort below; `queue.add` is reached only from an agent's `request_compaction`, a person,
+  the one setting a person turns on for it, "Compact before the prompt cache expires" (`idle-cache`, below), and the
+  last resort (`last-resort`) for a session whose auto-compact Smart Session took over. The ask
   lives in the hooks and rides the agent's own turn. There are two lines per window profile
   (`compact` and `now` in `shared/thresholds.ts`, mirrored in `server/hooklib/context.mjs`): past the lower,
   end-of-turn line `hooks/ask-compact.mjs` asks on `Stop`; past the upper, mid-turn line
@@ -347,8 +379,8 @@
   without `now` keeps its `compact` as the lower line and gains the default distance above it.
   User-facing words for both lines live in `shared/compact-lines.ts`.
 - Smart Compact sends an agent at most two things, and `sendToAgent` has exactly two call sites (both in
-  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache` one,
-  through the same queue row and send), and, when that agent
+  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache` or
+  `last-resort` one, through the same queue row and send), and, when that agent
   requests one, a continuation message after it lands. Anything else it needs to hear comes from a hook. Adding a third is a design change, not a
   patch — if you think you need one, check `RESEARCH.md` §3.4 first, because it probably records why
   the hook route you are about to reimplement does not work. Session Guard's messages are separate
@@ -397,9 +429,37 @@
   rule, measured at the turn end: a state file written within `freshStateMinutes` of it. The row is delivered in the
   same tick; one not sent in its minute is dropped (`IDLE_SKIPPED`), never kept for a later idle moment, and a cancel is
   never retried (`retryVerdict` `idle`; the hook mirror tells the agent so). Tests: `idle-compact.test.ts`.
-- Deliver only at a turn boundary, only when task state on disk is current, and never retry a `/compact` whose send
-  a restart interrupted (`recoverInterrupted`): it is destructive and not idempotent, and nobody knows whether it ran.
-  A `/compact` Claude Code reports cancelled is different: no compaction ran, so it is retried (below).
+- Deliver only at a turn boundary, only when task state on disk is current, and never send a second `/compact` for one
+  that may have run: it is destructive and not idempotent. A send a restart cut off is re-queued only after checking
+  it didn't run (below). A `/compact` Claude Code reports cancelled is different: no compaction ran, so it is retried
+  (below).
+- **Invariant (`smart-session-owns-compaction`): a managed session's compactions are all Smart Session's, and none is
+  ever lost to a restart.** Tom (2026-12-16): "I want compacting to be managed by smart compact completely"; Claude
+  Code's auto-compact is mechanical, Smart Compact's has the agent compacting with its context and its timing.
+  - **Managed** means a Claude session opened with Smart Compact on, its hooks registered and the session enrolled.
+    `server/session-mcp.ts` (`compactionEnv`) launches it with `DISABLE_AUTO_COMPACT=1` and writes
+    `managed/<agentId>.json`; any other Claude session opens with nothing added and its marker removed, so it keeps
+    Claude Code's own. Never `DISABLE_COMPACT` (it disables `/compact` too), never `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
+    (it only lowers the threshold), never a global setting (`RESEARCH.md` §3.8). Enrolment that changes mid-session
+    applies at the next open.
+  - **The last resort** (`server/last-resort.ts`, fed by the recorder's minute listing, no daemon read of its own):
+    a marked session past `lastResortLine` (`shared/thresholds.ts`: the mid-turn line plus 3 on a small window, 93%,
+    plus 15 on a large one, 55%; at most 95) gets a row `origin: "last-resort"` with its state file and the default
+    continuation, deferral or not, unless it is archived, a publish helper, held by Session Guard, has a row pending or
+    in flight, or had a row within `LAST_RESORT_COOLDOWN_MS`. The tick delivers it when the turn ends; a turn that runs
+    on hits Claude Code's own block at the window less 3,000 tokens, which ends it. A cancel is retried like the
+    agent's own, and the retry stays `last-resort`. It runs only while Smart Compact is on.
+  - **Restarts**: a restart lists every session closed, or not at all, until it reopens. A pending row waits for its
+    session; only `archivedAt`, or `LOST_CAP_MS` (6 h) with the session closed or missing, fails it (`GONE`).
+    `queue.recoverLost` (startup) settles a `sending` row the session's hooks recorded a compaction after as delivered
+    and confirmed, and re-queues any other (`recoveredAt`); the tick checks a recovered row again before sending it
+    (a hook record since it was created, or the context already emptied) and settles it instead. It also re-queues a
+    row an earlier version failed as `LEGACY_GONE`, within `LOST_CAP_MS`, when it is the agent's newest row and no
+    compaction followed it.
+  - Root cause (2026-12-16): a VM reset came while an agent's compaction was queued; the restarted tick saw the session
+    closed, failed the row as "The target session is gone.", and Claude Code's auto-compact compacted the session 26
+    minutes later. Tests: `owns-compaction.test.ts`; live against the installed Claude Code,
+    `SMART_SESSION_LIVE_CLAUDE=1 node --test --experimental-strip-types auto-compact-live.test.ts`.
 - **A compaction counts only once it is confirmed.** Delivering `/compact` is not a compaction: the person or the
   client can cancel it ("Compaction canceled.") or it can fail, and the request stays `sent`. Confirmed means the
   context really emptied after delivery (under 60% of `preTokens`; the governor sets `confirmedAt`) or the session's
@@ -422,6 +482,39 @@
   own `compactionLine` in the popover and the card says "retry n" (`compact-retry.test.ts` walks them). A retry is the
   agent's own request again, not the plugin deciding to compact. 2026-11-11 11:27: a notification cancelled a
   delivered `/compact` nine seconds in; nothing retried it and the agent read it as a person cancelling.
+- **Invariant (`no-pending-item-lives-only-in-a-summary`): every pending, waiting or later item of the summary a
+  requested compaction replaces maps to a state-file line or a Follow-up task, or the agent is shown it once, before
+  that compaction, to record or drop.** `hooks/post-compact.mjs` records the "Pending Tasks" bullets of each new
+  summary (`compact_summary`) in `summary-items/<agentId>.json` (`server/hooklib/summary-items.mjs`: `pendingItems`,
+  group labels kept). On the next `request_compaction` the handler (`server/unmapped-items.ts`) checks them against the
+  state file and its archive, and, only when `follow.agent-status` answers `ok` (read-only, kit `call-plugin`), every
+  Follow-up task and question; `absent` or `unknown` means the state file alone (`attention-works-without-follow-up`).
+  `isMapped` is cheap and has no model call: an id the item names (`#n`, `Qn`, a hex id, a backticked name), else two
+  thirds of its significant words in one line; a miss costs one listed line the agent judges. At most `MAX_LISTED`
+  (12) go in the reply, and each is marked `surfaced` by key (its normalized text), so it is never listed again,
+  whichever summary carries it next. Nothing blocks: the compaction is queued as before and goes out when the turn
+  ends. Last-resort and `idle-cache` compactions have no agent turn to record in and list nothing. Root cause it fixes
+  (2026-12): items that lived only in a summary's "waiting on the user" or "later" list, with no task, faded after
+  three to five compactions. Tests: `summary-items.test.ts`.
+- **Invariant (`open-tasks-survive-compaction`): the first turn after a compaction sees every open task the agent owns,
+  and a requested compaction names the developer requests that have no task yet.** A summary is a cache; Follow-up's
+  task list is the record. `hooks/post-compact.mjs` hands each event to `handleCompactEvent`
+  (`server/hooklib/compact-event.mjs`); on the path that says or queues the pointer it makes one read,
+  `follow.agent-open-work` on Follow-up (`fetchOpenWork`, `server/hooklib/open-work.mjs`, through
+  `server/hooklib/daemon.mjs` with the plugin id, `OPEN_WORK_TIMEOUT_MS` 3 s), and appends `openTasksBlock`: the open
+  tasks the agent owns, is linked to or holds as main (id, status, title; the rest as a count), at most
+  `OPEN_WORK_MAX_BYTES` (1.5 KB), checked field by field (`readOpenWork`). Any failure, no answer, no tasks, no agent
+  id, or `compactionTasks` off leaves the pointer exactly as it was; the hook exits once it has written, so an open
+  socket never holds it past its timeout. On `request_compaction` (`undisposedForRequest`, `server/unmapped-items.ts`,
+  kit `call-plugin`) the same read's `undisposed` turns (Follow-up's pending list of developer requests with no task,
+  `every-developer-turn-has-a-disposition` there) go in the reply (`undisposedLines`): record each as a task or mark it
+  answered. Advice, never a refusal: the compaction is queued as before, the text never reads as a stop, and each
+  turn is named once (marked `surfaced` as `turn:<id>@<at>` in `summary-items/<agentId>.json`). Only an `ok` answer
+  counts (`attention-works-without-follow-up`). `compactionTasks` (settings.json, default on) turns both off. Root
+  cause it insures against (2026-12): asks lived only in the summary and the state file, both agent-written; the
+  replay found no provable loss in 220 compactions, but nothing measured it. Tests:
+  `open-tasks-survive-compaction.test.ts` (a forced compaction with a fake Follow-up read, the real hook with none to
+  reach).
 - **Invariant: one `/compact` in flight per agent.** An agent has at most one `pending` request: `queue.add` joins
   the one already waiting (its own earlier ask, or a retry `settleCancelled` queued) with the newest reason, state path
   and continuation, keeps its id, `attempt` and `retryOf`, and `request_compaction` tells the agent it joined. The tick
@@ -439,6 +532,35 @@
   feature, not only Smart Compact. A refresh with no prompt fires no hook at all; that gap is closed only by not
   reopening busy agents (reload-gate's `background-busy` check, ZeroSub). 2026-11-11: a render job died in a ZeroSub
   refresh and its agent sat idle 25 minutes (`killed-jobs.test.ts`).
+- **Invariant (`every-background-job-reports-its-outcome`): every background job that ends reaches its agent, as its
+  own task notification or as one short message, and an agent that already got its result is never woken.** Claude
+  Code reports a job's end with a task notification that starts a turn; Claude's own background timeout, a restart or
+  move that kills the job, or a kill from outside sends none, and the agent waits idle for a result that never comes.
+  `server/silent-jobs.ts` (rules in `shared/silent-jobs.ts`) is fed by the recorder's minute listing (Paseo's
+  `backgroundWork.count`, read into `AgentRow.backgroundCount`): no subscription, no timer, no per-agent read while
+  nothing ends, memory only for the agents listed now. When an agent's count drops and it has then been idle
+  `SILENT_IDLE_MS` (60 s), its timeline tail is read once (`SILENT_TAIL`) and the ends since the reading before the
+  drop are matched against `task_notification` calls and the agent's own stop calls; what nothing accounts for gets
+  one message (`silentJobsText`), never retried. A notification that arrived counts as delivered whatever happened to
+  its turn: Session Guard's continuation names one it stopped (`hold-ends-accounted`), so nothing here repeats it. Never
+  into a held session (its drop waits for the hold to end), a closed or archived one, Codex (no notifications), or a
+  publish helper; a drop not checked within `SILENT_LOOK_BACK_MS` (2 h) is forgotten. This send is its own, neither
+  Smart Compact's `sendToAgent` nor a Session Guard message. `wakeOnSilentJobs` (default on) turns it off. Root cause
+  (2026-12): about 5% of background jobs ended with no notification and their agents sat idle, up to many hours.
+  Tests: `silent-jobs.test.ts` (a Layer A replay of that shape, plus the "job ended inside a hold" case).
+- **Invariant (`a-move-never-drops-work`): a ZeroSub move that cut off a running turn or ended background jobs is
+  followed by exactly one moved continuation once the agent is idle, unless someone already carried on.** A move
+  reopens the session, which ends the turn and its jobs; ZeroSub continues only a turn it moved at a limit, and Session
+  Guard only the holds it governs (`a-guard-hold-always-hands-back`). The recorder's minute tick hands the moves it
+  already diffs for the moves log (`logAccountUse`) to the same watcher as `every-background-job-reports-its-outcome`
+  (`SilentJobs.handBackMoves`, `server/silent-jobs.ts`), with the agent's row from the listing before. A move that
+  found it running or with jobs waits until it is idle `SILENT_IDLE_MS`; then one timeline read (`movedLoss`) says
+  whether the turn was cut mid-way (its last entry before the reopen is not an answer, and nothing answered since) and
+  how many jobs ended unheard, and one message (`movedText`) names both. Nothing is sent when a new message arrived
+  since (ZeroSub's continue, a person, another agent), the session is held (the guard owns it), it is gone or archived,
+  or the move is older than `SILENT_LOOK_BACK_MS`. A job drop within `MOVE_COVERS_MS` (10 min) of such a move is the
+  move's, never a second message. `wakeAfterMoves` (default on) turns it off. Root cause (2026-12-16): a wave of moves
+  reopened working sessions and the agents sat idle mid-task. Tests: `move-never-drops-work.test.ts`.
 - `settings.enabled` is the master switch; `showPill` and `autoEnrol` qualify it and mean nothing
   while it is off. There is no third pill state — a session is enrolled or it is not. With Smart
   Compact off the pill is drawn only while Pause at the limit runs here (muted ring, no tick).
@@ -586,13 +708,74 @@
   repeat ask is the same move, with no second pin, switch-guard count or row) keeps today's cadence. Root cause
   (2026-11-25): ZeroSub's reviewed contract stopped queueing, so a held session the guard thought "moves when the
   turn ends" would have stayed put. Tests: "move-contract" in `guard-zerosub-limits.test.ts`.
+- **Invariant (`idle-jobs-run`): Session Guard never freezes background work a session is waiting on.** Background jobs
+  use no model quota; frozen ones block what they hold (harness slots, ports, locks) and keep the session from moving,
+  because ZeroSub waits for a session's jobs before it reloads it. Root cause (2026-12-16): an account's weekly window
+  reached 100%, ZeroSub moved its idle sessions off it except two waiting on jobs, and after the 2-minute grace the guard
+  held those two as `idle` and SIGSTOPped their whole tree (`freezesIdle`), jobs included. The jobs never ended, so
+  ZeroSub never moved them; `moveHeld` skips frozen and idle holds and `askMove` has no target while ZeroSub records the
+  limit on the own account, so they sat frozen for hours of a day-long wait while other accounts had room. Now `freezes`
+  (`shared/guard/hold.ts`) decides: a session `waitsOnBackground` (Paseo's `backgroundWork` running count, heartbeats
+  apart; else the Stop hook's `turn-ends` record via `Engine.endedWithTasks`) is held in the foreground (`jobsRun`): an
+  idle one only for its next turn, a running one interrupted, never frozen; only native subagents, which spend quota,
+  still freeze. A frozen hold whose session is found waiting on jobs is thawed and kept in the foreground. While another
+  account has room the guard asks ZeroSub again as `moveAskDue` paces it, so the session moves once its jobs end; the turn
+  a finished job starts on the full account is interrupted and continues where it moved. Decision: hold the next turn
+  rather than move at once, because a move needs a reload that ends the jobs. Tests: "idle-jobs-run" in
+  `guard-zerosub-limits.test.ts`.
+- **Invariant (`hold-ends-accounted`): no hold ends without a recorded continue or a recorded reason, and a turn the
+  guard stopped is never taken as finished.** `turnEnded` never sets `idle` from a `completed` outcome: Paseo reports a
+  Claude turn the guard interrupted (a frozen turn thawed and stopped for a move, a turn a notification started during
+  the hold) as `completed` too, so it can't tell stopped work from finished work. Only a hold that started idle is idle,
+  and only an idle hold with no held message ends with nothing sent. Every turn the guard stops in a hold counts in
+  `heldMessages`, and the continuation names them (`heldMessagesLine`), so a notification's result is acted on instead
+  of lost. Every ending records `followUp` on the pause (`Engine.settle`): `sent`, `continued`, `unconfirmed`, or
+  `skipped` with the reason `cancel` is given (a person's choice: `opted-out`, `released-by-person`, `dismissed`,
+  `stopped-by-person`; a change outside the guard: `closed`, `archived`, `released-outside`, `turn-changed`;
+  `continued-elsewhere`; `nothing-running`). Root cause it fixes (2026-12-16): an account-limit wave froze running
+  turns; when another account got room the guard thawed and stopped them, Paseo reported each `completed`, the holds
+  flipped to idle and were let go to ZeroSub's move with no continuation, and notifications that arrived meanwhile
+  started turns that were stopped and never mentioned; agents sat idle mid-task until noticed by hand. Opting out,
+  Release and Dismiss still send nothing (the person continues it). Tests: "hold-ends-accounted" in
+  `guard-zerosub-limits.test.ts` and `guard-engine.test.ts`.
+- **Invariant (`a-guard-hold-always-hands-back`): a hold that stopped a turn ends in one continuation, a ZeroSub move
+  the guard didn't ask for included, or the stop is shown in Follow-up's Needs you.** Paseo lists a session ZeroSub
+  reopens on another account as closed for a moment. Within `MOVING_CLOSED_MS` of the guard's own ask that was already
+  a move; otherwise it read as a person's close and the hold ended with nothing sent. Now a closed session ZeroSub moved
+  since the pause (`movedSince`) keeps a mid-task hold for up to `MOVED_REOPEN_MS` (10 min) and gets the moved
+  continuation once it is idle there (`ready`, `MOVED_LEAD`, stopped jobs and held messages named), through the same
+  one send. One that stays closed is never opened by the guard: it ends `closed-after-move`. A mid-task hold that ends
+  with nothing sent for a reason no person chose (`UNATTENDED`: `closed-after-move`, `released-outside`) is marked
+  `unattended` and goes to Needs you ("Session stopped mid-task", `guardAttentionItems`) until the session runs again,
+  gets a message, is archived, or `UNATTENDED_SHOWN_MS` (24 h) passes. A person's choice, an idle hold, a person's close
+  with no move and ZeroSub continuing it never count. `handBackAfterMove` (default on) turns both off. Root cause
+  (2026-12-16): ZeroSub's own mover, and moves landing later than five minutes after the ask, ended mid-task holds as
+  `closed` and the agents sat idle until someone noticed. Tests: "a-guard-hold-always-hands-back" in
+  `guard-zerosub-limits.test.ts`.
+- **Invariant (`hold-says-why`): a hold says what holds it and until when, never a silent idle.** `heldLine`
+  (`shared/guard/presentation.ts`): "Held until <time>, account at its weekly limit", then "its background jobs keep
+  running" and "another account has room: Move now moves it there", on the page row, the workspace row badge's full
+  sentence and the pill's title. `limitWindow` names the window that actually put the account at its limit: ZeroSub
+  records a weekly limit on the account and `withOut` shows the session window full until it ends, so `windowId` says
+  `five_hour` while the reset is the weekly one (a "five_hour" hold with a reset days away). `nextRoomAt` stays null while
+  another account has room now: that is a move, not a reset to wait for, and `roomElsewhere` says so. Move now is offered
+  for every hold with `roomElsewhere`, not only a `moveWait`.
+- **Invariant (`move-now-says-what-happened`): Move now and `guard_move_now` never contradict what happened.** `moveNow`
+  returns `{outcome: moved|already|pending|held|not-held, detail}` and never throws for an answer it can give: a
+  thawed session says so, a hold that ended says when and how (`holdEndedLine`, from the pause's `note`: `ENDED_MOVED`
+  or `ENDED_ROOM` on an idle hold let go), the agent tool passes the latest pause so the guard can say it. A person's Move
+  now asks ZeroSub for `roomTarget` even while ZeroSub records the limit on the own account (its own mover waits for the
+  jobs; stopping them is the one move it doesn't make by itself). Root cause (2026-12-16): Move now thawed a frozen hold,
+  found no target, said "ZeroSub didn't answer. Try again."; ZeroSub moved it a second later and the retry said "isn't
+  holding". Tests: "move-now-says-what-happened" in `guard-zerosub-limits.test.ts`.
 - **Row badges (`row-badges`, Paseo 0.17.1+).** `client/row-badges.tsx` registers two `addWorkspaceRowBadgeItem` items,
   `held` (icon `Pause`) and `account` (icon `UserRound`); their words are pure in `shared/guard/row-badge.ts`
-  (`row-badge.test.ts`). Held: pending pauses this process governs, by the agent directory's workspace (else the
+  (`row-badge.test.ts`). Held: pending pauses this process governs, by the agent's workspace (host state on 0.20+,
+  else the agent directory; else the
   pause's `workspaceId`): one hold says when it ends ("Held · 5:58 PM", "Held · moves 5:06 PM", `HELD_LABELS` where
   there's no time), several say "2 held · <first end>", a hold in `attention` turns it `danger`. Account: with ZeroSub
   and more than one account, the open sessions' accounts by `subscriptionName` ("Main", "2 accounts"), never an email.
-  No new poll: both read the guard status poll, the subscriptions poll and the agent directory. Feature-detected (the
+  No new poll: both read the guard status reading, the subscriptions poll and the host's agents (0.20+) or the directory. Feature-detected (the
   method and `WorkspaceRowBadge`): on an older host nothing registers. **Invariant: a held workspace says it once.**
   On a daemon whose `server_info.version` is 0.17.1 or later (`supportsRowBadges`, read once in `WorkspaceLabels` and
   only while something is held) no held label is assigned and the labels in our own record (`labelledWorkspaces`) come
@@ -1025,3 +1208,12 @@ This repository is public, and so is everything built from it: npm packages, rel
 - **Output from real data stays local.** Logs, sample results and screenshots from a run on the developer's real setup don't go into a commit or PR as-is. Describe them, or swap every real value for a fictional one first.
 - **Commit only source.** Never commit symlinks, `node_modules`, or anything that points into the local machine. Before every commit, read `git diff --cached` for absolute paths and real names.
 - **Found one already in the repo?** Fix it in a commit whose message doesn't quote the value (for example "replace a real name with a fictional one"), and tell the developer so they can decide whether history and npm need cleaning too.
+
+## Screenshots
+
+Screenshots live in one place, so nobody has to hunt for them and nothing stray ships in the package.
+
+- **README and listing images** (cover, plugin page media, release-note images): `docs/media/`, shipped in the package.
+- **Every other screenshot** (PR evidence, before/after pairs, review renders): `docs/screenshots/<topic>/`, not in
+  package.json `files`. Never `docs/pr/`, `docs/evidence/`, `.github/pr-media/` or a new folder per feature.
+- Both use synthetic data only (see above).

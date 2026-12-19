@@ -1,6 +1,7 @@
 /**
- * Protection status for this client bundle: one poll of `smart-session.guard.status`
- * that the composer pill, its popover and the sidebar row all read.
+ * Protection status for this client bundle: one reading of `smart-session.guard.status` that the composer pill, its
+ * popover, the sidebar row, the row badges and the chat's pause cards all read. Pushed by the server on Paseo 0.17.1+
+ * (`smart-session.guard.status-feed`); polled only while there is no push (`push-before-poll`).
  *
  * Module-level for the same reason as the pill store: everything that shows or
  * changes protection lives in this one bundle, so a change made from the popover
@@ -9,7 +10,8 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { z } from "zod";
 
-import { statusRpc } from "../../shared/guard/contracts.ts";
+import { statusFeed, statusRpc } from "../../shared/guard/contracts.ts";
+import { openFeed } from "../feed.ts";
 import { isPending, protects, timestamp, type Pause } from "../../shared/guard/policy.ts";
 import { heldUntil } from "../../shared/guard/hold.ts";
 import { badgePauses } from "../../shared/guard/attention.ts";
@@ -22,11 +24,17 @@ const ACTIVE_POLL_MS = 5_000;
 const IDLE_POLL_MS = 60_000;
 
 let current: GuardStatus | null = null;
+/** True while the last read failed and no reading has arrived since (the chat card says it is retrying). */
+let failing = false;
 const listeners = new Set<() => void>();
 const wakers = new Set<() => void>();
 
 export function guardSnapshot(): GuardStatus | null {
   return current;
+}
+
+export function guardFailing(): boolean {
+  return failing;
 }
 
 export function subscribeGuard(listener: () => void): () => void {
@@ -37,6 +45,7 @@ export function subscribeGuard(listener: () => void): () => void {
 /** Publishes a reading. Exported for the screens that read status themselves, and for tests. */
 export function publishGuard(next: GuardStatus | null): void {
   current = next;
+  failing = false;
   for (const listener of [...listeners]) listener();
 }
 
@@ -93,11 +102,24 @@ export function resumeMoment(pause: Pause): number | null {
   return timestamp(heldUntil(pause));
 }
 
-/** Starts the one poll for this bundle and feeds the sidebar row's paused count. */
+/**
+ * Starts the one reading for this bundle and feeds the sidebar row's paused count: the server's pushes while its feed
+ * is open, else a poll (5 s while protection runs, 60 s while it is off here).
+ */
 export function watchGuard(client: PluginClientContext, live?: Live): () => void {
   let stopped = false;
   let running = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const receive = (next: GuardStatus) => {
+    publishGuard(next);
+    // The sidebar row counts pauses only this process can act on (`heldCounts`).
+    live?.setPaused(heldCounts(next));
+  };
+  const feed = openFeed(client, statusFeed, {
+    event: (next) => { if (!stopped) receive(next); },
+    up: () => { if (timer !== null) clearTimeout(timer); timer = null; },
+    down: () => void refresh(),
+  });
   const refresh = async () => {
     if (stopped || running) return;
     running = true;
@@ -105,18 +127,15 @@ export function watchGuard(client: PluginClientContext, live?: Live): () => void
     timer = null;
     try {
       const next = await client.rpc(statusRpc, {});
-      if (!stopped) {
-        publishGuard(next);
-        // The sidebar row counts pauses only this process can act on (`heldCounts`).
-        live?.setPaused(heldCounts(next));
-      }
+      if (!stopped) receive(next);
     } catch {
       // Keep the last confirmed reading across a brief disconnect.
+      if (!stopped && !failing) { failing = true; for (const listener of [...listeners]) listener(); }
     } finally {
       running = false;
-      // Off here and nobody governing from here: nothing to draw, so check rarely.
+      // Off here and nobody governing from here: nothing to draw, so check rarely. Pushed: no timer at all.
       const idle = current !== null && !current.policy.enabled && current.governor === "off";
-      if (!stopped) timer = setTimeout(() => void refresh(), idle ? IDLE_POLL_MS : ACTIVE_POLL_MS);
+      if (!stopped && !feed?.live) timer = setTimeout(() => void refresh(), idle ? IDLE_POLL_MS : ACTIVE_POLL_MS);
     }
   };
   const wake = () => void refresh();
@@ -124,6 +143,7 @@ export function watchGuard(client: PluginClientContext, live?: Live): () => void
   void refresh();
   return () => {
     stopped = true;
+    feed?.stop();
     wakers.delete(wake);
     if (timer !== null) clearTimeout(timer);
   };

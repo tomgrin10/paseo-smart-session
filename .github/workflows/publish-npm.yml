@@ -28,7 +28,7 @@ jobs:
   publish:
     name: Publish package
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,8 +126,10 @@ jobs:
               console.error("::error::npm publication failed. Check this package's GitHub trusted publisher repository, workflow filename, permissions, and environment in npm Settings.");
               process.exit(result.status || 1);
             }
+            // Up to 15 minutes, like Tom's other plugins: npm can take more than 5 to serve a fresh version
+            // (3.9.6-beta.0 and 3.9.6 both outlasted a 5-minute window and needed a manual retry).
             let verified = false;
-            for (let attempt = 0; attempt < 60; attempt++) {
+            for (let attempt = 0; attempt < 180; attempt++) {
               const remote = run(["view", spec, "dist.integrity", "--json", "--prefer-online", "--registry", "https://registry.npmjs.org"]);
               if (remote.status === 0 && JSON.parse(remote.stdout) === integrity) { verified = true; break; }
               await new Promise(resolve => setTimeout(resolve, 5000));

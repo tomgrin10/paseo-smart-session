@@ -1,4 +1,6 @@
 import { contributeGuard } from "./server/guard/index.ts";
+import { contextUsageSubscription, type ContextUsageEvent } from "./shared/context-push";
+import { contextHub } from "./server/context-push";
 import { zerosubBudgetAccount } from "./server/guard/zerosub.ts";
 import { contributeSessionMcp } from "./server/session-mcp.ts";
 import { contributeHistoryShed } from "./server/history-shed-host.ts";
@@ -10,7 +12,8 @@ import { reportIssueRpc, reportLinkRpc, reportSendRpc, reportTargetsRpc } from "
 import { budgetPool, subscriptionsView } from "./server/subscriptions.ts";
 import { accountsReports, forgetAccountsReport } from "./server/accounts-report.ts";
 import { reportLines } from "./shared/accounts-report.ts";
-import { displayPreferences } from "./shared/display";
+import { displayFeed, displayPreferences } from "./shared/display";
+import { ValueFeed, serveFeed } from "./server/feed.ts";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { Invoke } from "./server/native-tools.ts";
 
@@ -54,6 +57,7 @@ import { effectiveAt } from "./shared/usage.ts";
 import "./server/recorder.ts";
 // Same: the governor owns the compaction queue and its delivery timer.
 import { queue } from "./server/governor.ts";
+import { undisposedForRequest, unmappedForRequest } from "./server/unmapped-items.ts";
 // Same again: this one registers the plugin's hooks with Claude Code on load. The
 // `Stop` hook is what asks a session to compact itself, so an install without it
 // reports "on" and does nothing at all.
@@ -87,7 +91,13 @@ function recording(host: PluginServerContext): { server: PluginServerContext; in
 export default function contribute(host: PluginServerContext) {
   const { server, invoke } = recording(host);
   const removeSessionMcp = contributeSessionMcp(server, invoke);
-  server.registerSettings(displayPreferences);
+  const display = server.registerSettings(displayPreferences);
+  // Paseo 0.17.1+: the display document pushed on every write, so the sidebar row and the pill follow a switch at
+  // once with no client poll; an older host refuses the feed and its clients keep polling (`push-before-poll`).
+  const displayValues = new ValueFeed({ read: async () => { const state = await display.read(); return state.status === "ready" ? { status: state.status, revision: state.revision, values: state.values } : { status: state.status, revision: state.revision }; } });
+  serveFeed(server, displayFeed, displayValues);
+  let removeDisplayFeed: () => void = () => {};
+  try { const off = display.subscribe(() => void displayValues.changed()); removeDisplayFeed = () => { void off(); }; } catch { /* no settings subscription: the feed sends its first value only */ }
   // Pauses work at a provider's session limit; off until someone turns it on.
   const removeGuard = contributeGuard(server);
   // Moves a Claude transcript's history from before its last compaction into a backup; off unless turned on.
@@ -183,6 +193,17 @@ export default function contribute(host: PluginServerContext) {
     }
   });
 
+  // Paseo 0.17.1+ (plugin subscriptions): a visible pill's context, pushed from the recorder's minute reading. An older
+  // daemon can't serve it, and the pill keeps its mount, turn-end and popover reads (`client/agent-usage.ts`).
+  try {
+    (server.handle as unknown as (contract: typeof contextUsageSubscription, handler: (input: { agentId: string }, context: { push(event: ContextUsageEvent): Promise<void>; signal: AbortSignal }) => () => void) => void)(
+      contextUsageSubscription,
+      ({ agentId }, { push }) => contextHub.subscribe(agentId, (event) => void push(event).catch(() => undefined)),
+    );
+  } catch (error) {
+    console.error("[smart-session] context subscription unavailable", String(error));
+  }
+
   server.handle(contextStatus, async ({ agentId }) => {
     try {
       const rows = await withDaemon((client) => readAgents(client));
@@ -260,14 +281,19 @@ export default function contribute(host: PluginServerContext) {
 
   server.handle(
     requestCompaction,
-    ({ agentId, reason, statePath, continueAfterCompaction, continuationMessage }) =>
-      queue.add({
+    async ({ agentId, reason, statePath, continueAfterCompaction, continuationMessage }) => {
+      const result = await queue.add({
         agentId,
         reason,
         statePath: statePath ?? null,
         continueAfterCompaction: continueAfterCompaction ?? true,
         continuationMessage: continueAfterCompaction === false ? null : (continuationMessage ?? null),
-      }),
+      });
+      // The last summary's pending items with no other home, shown once (`no-pending-item-lives-only-in-a-summary`).
+      // Developer turns with no Follow-up task yet, named once, as advice (`open-tasks-survive-compaction`).
+      const [unmapped, undisposed] = await Promise.all([unmappedForRequest(agentId, statePath ?? null), undisposedForRequest(agentId)]);
+      return { ...result, unmapped, undisposed };
+    },
   );
 
   server.handle(listCompactions, async ({ agentId }) => {
@@ -299,7 +325,7 @@ export default function contribute(host: PluginServerContext) {
   // The recorder and governor register their timers in this shared lifecycle.
   // Paseo waits for this cleanup before stopping the plugin subprocess.
   // The held daemon connection closes last, after every feature that might still be using it.
-  return () => runTeardowns([removeSessionMcp, removeGuard, removeHistoryShed, removeReport, ...lifecycle.teardowns.splice(0), closeDaemon]);
+  return () => runTeardowns([removeDisplayFeed, removeSessionMcp, removeGuard, removeHistoryShed, removeReport, ...lifecycle.teardowns.splice(0), closeDaemon]);
 }
 
 /**

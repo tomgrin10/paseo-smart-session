@@ -9,6 +9,7 @@
  */
 import { useSyncExternalStore, type ComponentType } from "react";
 import * as ui from "@getpaseo/plugin/client/ui";
+import * as pluginClient from "@getpaseo/plugin/client";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 import { formatMoment } from "../shared/forecast.ts";
@@ -16,6 +17,7 @@ import { isPending } from "../shared/guard/policy.ts";
 import { accountBadge, heldBadge, type RowBadgeView } from "../shared/guard/row-badge.ts";
 import { badgePauses } from "../shared/guard/attention.ts";
 import type { AgentDirectory } from "./agents.ts";
+import type { HostAgentState } from "./host-agents.ts";
 import { guardSnapshot, subscribeGuard } from "./guard/status.ts";
 import { subscribeSubscriptions, subscriptionsSnapshot } from "./subscriptions.ts";
 
@@ -38,18 +40,17 @@ export function rowBadgesSupported(client: PluginClientContext): boolean {
     && typeof (ui as unknown as { WorkspaceRowBadge?: unknown }).WorkspaceRowBadge !== "undefined";
 }
 
-export function contributeRowBadges(client: PluginClientContext, agents: AgentDirectory): Array<() => void | Promise<void>> {
+export function contributeRowBadges(client: PluginClientContext, agents: AgentDirectory | HostAgentState): Array<() => void | Promise<void>> {
   const host = client as BadgeHost;
   const Found = (ui as unknown as { WorkspaceRowBadge?: ComponentType<BadgeProps> }).WorkspaceRowBadge;
   if (typeof host.addWorkspaceRowBadgeItem !== "function" || Found === undefined) return [];
   const Badge: ComponentType<BadgeProps> = Found;
   const add = (item: RowBadgeItem) => host.addWorkspaceRowBadgeItem!(item);
-  const useAgents = () => useSyncExternalStore(agents.subscribe, agents.version, agents.version);
-  const workspaceOf = (agentId: string, fallback?: string) => agents.current().get(agentId)?.workspaceId ?? fallback;
+  const read = "hooks" in agents ? hostReader(agents) : directoryReader(agents);
 
   function HeldBadge({ workspaceId }: { workspaceId: string }) {
     const status = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
-    useAgents();
+    const workspaceOf = read.useWorkspaceOf(workspaceId);
     // Only holds this process governs, as on the pill: another governor draws its own.
     if (status === null || status.governor !== "active") return null;
     // An `attention` hold Follow-up shows in Needs you is left to that row (`badgePauses`); without Follow-up `inbox` is empty.
@@ -61,8 +62,7 @@ export function contributeRowBadges(client: PluginClientContext, agents: AgentDi
 
   function AccountBadge({ workspaceId }: { workspaceId: string }) {
     const subs = useSyncExternalStore(subscribeSubscriptions, subscriptionsSnapshot, subscriptionsSnapshot);
-    useAgents();
-    const open = [...agents.current()].filter(([, agent]) => agent.workspaceId === workspaceId && !agent.closed).map(([id]) => id);
+    const open = read.useOpenAgents(workspaceId);
     const view = accountBadge(subs, open);
     return view === null ? null : <Badge icon="UserRound" label={view.label} tone={view.tone} accessibilityLabel={view.accessibilityLabel} />;
   }
@@ -71,4 +71,41 @@ export function contributeRowBadges(client: PluginClientContext, agents: AgentDi
     add({ id: HELD_BADGE_ID, title: "Held sessions", icon: "Pause", Component: HeldBadge }),
     add({ id: ACCOUNT_BADGE_ID, title: "Accounts", icon: "UserRound", Component: AccountBadge }),
   ];
+}
+
+/** Which workspace an agent is in, and a workspace's open agents: what both badges need of the agents. */
+interface BadgeAgents {
+  /** Returns `workspaceOf(agentId, fallback)`; `fallback` answers for an agent the source doesn't know. */
+  useWorkspaceOf(workspaceId: string): (agentId: string, fallback?: string) => string | undefined;
+  useOpenAgents(workspaceId: string): string[];
+}
+
+/** Older hosts: this bundle's own agent directory (`client/agents.ts`). */
+function directoryReader(agents: AgentDirectory): BadgeAgents {
+  const useDirectory = () => useSyncExternalStore(agents.subscribe, agents.version, agents.version);
+  return {
+    useWorkspaceOf() {
+      useDirectory();
+      return (agentId, fallback) => agents.current().get(agentId)?.workspaceId ?? fallback;
+    },
+    useOpenAgents(workspaceId) {
+      useDirectory();
+      return [...agents.current()].filter(([, agent]) => agent.workspaceId === workspaceId && !agent.closed).map(([id]) => id);
+    },
+  };
+}
+
+/** Paseo 0.20+: the host's own agents, one row's worth at a time; nothing listed by this bundle. */
+function hostReader(state: HostAgentState): BadgeAgents {
+  const source = () => (pluginClient as unknown as { usePluginClientStateSource?: () => { getAgent(id: string): { workspaceId: string } | null } | null }).usePluginClientStateSource?.() ?? null;
+  return {
+    useWorkspaceOf(workspaceId) {
+      const here = new Set(state.hooks.useAgents({ where: (agent) => agent.workspaceId === workspaceId }).map((ref) => ref.id));
+      const known = source();
+      return (agentId, fallback) => (here.has(agentId) ? workspaceId : known?.getAgent(agentId)?.workspaceId ?? fallback);
+    },
+    useOpenAgents(workspaceId) {
+      return state.hooks.useAgents({ where: (agent) => agent.workspaceId === workspaceId && agent.status !== "closed" }).map((ref) => ref.id);
+    },
+  };
 }

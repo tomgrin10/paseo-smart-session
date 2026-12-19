@@ -11,6 +11,31 @@ export function heldWork(pause: Pause): "idle" | "message" | "frozen" | "interru
   if (messageWaiting(pause)) return "message";
   return pause.suspension ? "frozen" : "interrupted";
 }
+/**
+ * Which limit holds it, in words: "weekly" or "session", from the window that actually put the account at
+ * its limit (`limitWindow`), else the one the hold anchors on. Empty for a limit with no window to name.
+ */
+export function limitWord(pause: Pick<Pause, "windowId" | "limitWindow">): "weekly" | "session" | "" {
+  const id = pause.limitWindow ?? pause.windowId;
+  if (id === "weekly" || id === "seven_day" || id.startsWith("weekly")) return "weekly";
+  if (id === "five_hour" || id === "session") return "session";
+  return "";
+}
+
+/**
+ * Invariant (`hold-says-why`, Tom 2026-12-16): a hold says plainly what holds it and until when, on the page
+ * row and the workspace row, never a silent "idle": "Held until Fri 3:00 AM, account at its weekly limit",
+ * then that its background jobs keep running (`jobsRun`) and that another account has room (Move now).
+ */
+export function heldLine(pause: Pick<Pause, "windowId" | "limitWindow" | "jobsRun" | "roomElsewhere" | "anchorResetsAt" | "nextRoomAt">, moment: (iso: string) => string): string {
+  const until = heldUntil(pause);
+  const word = limitWord(pause);
+  const parts = [`${until ? `Held until ${moment(until)}` : "Held"}, account at its ${word ? `${word} ` : ""}limit`];
+  if (pause.jobsRun) parts.push("its background jobs keep running");
+  if (pause.roomElsewhere) parts.push("another account has room: Move now moves it there");
+  return parts.join(" · ");
+}
+
 /** What happens at the reset, after "Held until 5:58 PM ·". */
 export const THEN = { idle: "", message: "your message runs then", frozen: "carries on in place then", interrupted: "continues then" } as const;
 
@@ -145,9 +170,9 @@ export function pausePill(pause: Pause, policy: Policy, now = Date.now(), clock:
   const where = heldWhere(pause);
   const then = where === null ? "" : ` · ${heldOn(pause)!.moves ? `${where} then` : `${heldOn(pause)!.name} resets then`}`;
   if (policy.autoResume || work === "idle") {
-    return { label: `Until ${at}`, title: `Held at the session limit${then}`, tone: "warning" as const };
+    return { label: `Until ${at}`, title: `Held at the ${limitWord(pause) || "usage"} limit${then}`, tone: "warning" as const };
   }
-  return { label: `Resets ${at}`, title: `Held at the session limit${then} · continue by hand`, tone: "warning" as const };
+  return { label: `Resets ${at}`, title: `Held at the ${limitWord(pause) || "usage"} limit${then} · continue by hand`, tone: "warning" as const };
 }
 
 /**

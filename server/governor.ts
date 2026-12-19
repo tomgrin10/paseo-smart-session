@@ -7,7 +7,8 @@
  * real command rather than as text the model reads.
  *
  * This file decides nothing. Every request in the queue was put there by the agent
- * it belongs to, or by a person; the governor's whole job is to carry it out at a
+ * it belongs to, a person, a setting a person turned on, or the last resort for a session
+ * whose auto-compact Smart Session took over (`server/last-resort.ts`); the governor's whole job is to carry it out at a
  * moment when doing so is safe, and then, when requested, to hand the emptied
  * session back its state file. Those are the only things this plugin ever says to
  * an agent.
@@ -39,9 +40,9 @@ function startGovernor(): void {
   };
 
   void queue
-    .recoverInterrupted()
+    .recoverLost()
     .then((count) => {
-      if (count > 0) console.error(`[smart-session] failed ${count} compaction(s) interrupted by a restart`);
+      if (count > 0) console.log(`[smart-session] re-queued ${count} compaction(s) a restart interrupted or lost`);
     })
     .catch((error: unknown) => console.error("[smart-session] recovery failed", String(error)))
     .then(tick);

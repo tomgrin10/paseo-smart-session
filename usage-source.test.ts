@@ -374,3 +374,13 @@ test("usage metadata uses known periods and the original reading time", () => {
   assert.equal(report.status, "available");
   if (report.status === "available") assert.equal(report.observedAt, seat.readAt);
 });
+
+test("the source asks Paseo to keep each report just under the recorder's minute tick (cacheTtlMs, Paseo 0.20.3)", async () => {
+  const { contributeUsageSource, USAGE_SOURCE_CACHE_TTL_MS } = await import("./server/usage-source.ts");
+  let registered: { cacheTtlMs?: unknown } | null = null;
+  const server = { registerUsageSource: (source: { cacheTtlMs?: unknown }) => { registered = source; } };
+  assert.equal(contributeUsageSource(server as never), true);
+  assert.equal((registered as { cacheTtlMs?: unknown } | null)?.cacheTtlMs, USAGE_SOURCE_CACHE_TTL_MS);
+  // Each minute tick finds ours expired and rebuilds it from what Smart Session already holds; nothing is asked upstream.
+  assert.ok(USAGE_SOURCE_CACHE_TTL_MS > 0 && USAGE_SOURCE_CACHE_TTL_MS < 60_000);
+});

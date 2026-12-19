@@ -44,6 +44,12 @@ export const PolicySchema = z.object({
    * stops it: the session waits for the work to end or for the reset. See `moveWaitPlan`.
    */
   stopBackgroundWorkAfterMinutes: z.number().int().min(0).max(120).default(10),
+  /**
+   * `a-guard-hold-always-hands-back`: a held session ZeroSub reopens on another account (a move the guard didn't ask
+   * for, or one that landed late) keeps its hold until it is idle there and gets the moved continuation; a mid-task
+   * hold that ends with nothing sent goes to Follow-up's Needs you. False ends such holds as before (kill switch).
+   */
+  handBackAfterMove: z.boolean().default(true),
   providerIds: z.array(z.string().min(1)).default([]),
   windowIds: z.array(z.string().min(1)).min(1).default(["five_hour", "session"]),
   continuation: z.string().trim().min(1).max(8000).default(DEFAULT_CONTINUATION),
@@ -111,10 +117,46 @@ export const PauseSchema = z.object({
    */
   resetAccount: z.string().optional(),
   nextRoomAt: z.string().optional(),
+  /**
+   * Invariant (`idle-jobs-run`): held in the foreground, never frozen, because the session was waiting on
+   * background work when the hold began (`waitsOnBackground`): its jobs keep running and only its next turn
+   * is held. Display only past the hold's start. Unknown to the standalone plugin, as `idle` is.
+   */
+  jobsRun: z.boolean().optional(),
+  /**
+   * The window that actually put the account at its limit when it isn't the session window the hold
+   * anchors on (`windowId`): ZeroSub records a weekly limit on the account and the guard reads the
+   * session window as full until then (`withOut`), so `windowId` says five_hour while the reset is the
+   * weekly one. Display only (`limitWord`). Unknown to the standalone plugin, as `idle` is.
+   */
+  limitWindow: z.string().optional(),
+  /**
+   * Another account has room now and ZeroSub could move the session there (`failsOver`), so the page
+   * and `guard_move_now` offer Move now. Display only, refreshed each pass.
+   */
+  roomElsewhere: z.boolean().optional(),
   /** Its move waits for background work (`MoveWaitSchema`). Unknown to the standalone plugin, as `idle` is. */
   moveWait: MoveWaitSchema.optional(),
   /** The background work the guard stopped to move it; its continuation names each one. */
   stoppedJobs: z.array(BackgroundJobSchema).optional(),
+  /** Turns that messages or notifications started during the hold, which the guard stopped; the continue names them. */
+  heldMessages: z.number().int().nonnegative().optional(),
+  /**
+   * `a-guard-hold-always-hands-back`: the hold stopped work and ended with nothing sent for a reason no person chose
+   * (`UNATTENDED`), so the session sits stopped mid-task: Needs you shows it until the session runs again. Unknown to
+   * the standalone plugin.
+   */
+  unattended: z.boolean().optional(),
+  /**
+   * Invariant (`hold-ends-accounted`): what followed the hold's end: `sent` (the continuation or Resume now's
+   * message), `continued` (the session went on by itself: a thawed turn, a running one), `unconfirmed` (a send that
+   * may or may not have arrived; never retried) or `skipped` with the reason. Unknown to the standalone plugin.
+   */
+  followUp: z.object({
+    outcome: z.enum(["sent", "continued", "unconfirmed", "skipped"]),
+    reason: z.string(),
+    at: z.string(),
+  }).optional(),
   notifications: z.array(NotificationSchema).optional(),
   suspension: z.object({
     rootPid: z.number().int().positive(),
@@ -144,6 +186,11 @@ export interface Agent {
   lastError?: string;
   /** The daemon's last activity time: unchanged when its idle collector closes the session. */
   updatedAt?: string | null;
+  /**
+   * Paseo's count of the background work the session left running (shells, monitors), heartbeats
+   * apart. Absent from a daemon that predates it. Read by `waitsOnBackground` (`shared/guard/hold.ts`).
+   */
+  backgroundWork?: { count: number; runningCount?: number; heartbeatCount?: number };
 }
 export interface UsageWindow {
   id: string; usedPct?: number | null; remainingPct?: number | null; resetsAt?: string | null;

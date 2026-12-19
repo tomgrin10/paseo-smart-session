@@ -5,9 +5,6 @@
  * a fake daemon (`continuation.test.ts`). `io` is the daemon: `governor.ts` passes the real one.
  */
 
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import type { AgentRow } from "./daemon.ts";
 import {
   cancellation,
@@ -17,17 +14,19 @@ import {
   continuationInstructions,
   continuationOwed,
   landed,
+  GONE,
+  LOST_CAP_MS,
   NOT_COMPACTED,
   queuedContinuationInstructions,
   queuesContinuation,
   type CompactionRequest,
 } from "../shared/governor.ts";
 import { claimContinuation, readClaim, releaseClaim } from "./hooklib/continuation.mjs";
-import { queue } from "./compaction-queue.ts";
+import { compactedAfter, queue } from "./compaction-queue.ts";
+import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
 import { readSettings } from "./settings.ts";
 import { dueTurnEnds, queueIdleCompactions } from "./idle-compact.ts";
 import { IDLE_MARGIN_MS, IDLE_SKIPPED } from "../shared/idle-compact.ts";
-import { dataDir } from "./store.ts";
 
 /** The daemon, as the tick uses it. The two `sendToAgent` calls below are Smart Compact's only messages. */
 export interface TickIo<C> {
@@ -132,14 +131,15 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
 
     for (const item of pending) {
       const agent = agents.get(item.agentId);
-      if (agent === undefined || agent.status === "closed") {
-        await queue.update(item.id, {
-          state: "failed",
-          error: "The target session is gone.",
-          settledAt: new Date().toISOString(),
-        });
+      // A restart lists every session closed (or not at all) until it reopens: that is not gone, and the request waits
+      // for it (`smart-session-owns-compaction`). Only an archived session, or one that never came back, fails it.
+      // Root cause (2026-12-16): a VM reset failed a queued compaction this way, and Claude Code's auto-compact took
+      // the session 26 minutes later.
+      if (agent?.archivedAt || ((agent === undefined || agent.status === "closed") && Date.now() - Date.parse(item.createdAt) > LOST_CAP_MS)) {
+        await queue.update(item.id, { state: "failed", error: GONE, settledAt: new Date().toISOString() });
         continue;
       }
+      if (agent === undefined || agent.status === "closed") continue;
       // Sending into a live turn steers it instead of arriving as its own
       // instruction, and compacting mid-turn discards exactly the working state the
       // agent has not written down yet. Wait for the next tick instead.
@@ -158,6 +158,16 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       // tick, and the second replaced the first.
       if (grading.has(item.agentId)) continue;
 
+      // Re-queued after a restart cut its send off: if that /compact ran after all, it is settled, never sent again.
+      if (item.recoveredAt !== undefined) {
+        const ran = compactedAfter(events.length > 0 ? events : await compactionEvents(), item.agentId, Date.parse(item.createdAt));
+        if (ran !== null || (agent.usedTokens !== null && landed(item.preTokens, agent.usedTokens))) {
+          const at = ran ?? new Date().toISOString();
+          await queue.update(item.id, { state: "sent", settledAt: at, confirmedAt: at, postTokens: agent.usedTokens });
+          console.log(`[smart-session] ${item.agentId.slice(0, 8)}'s /compact from before the restart had landed; not sent again`);
+          continue;
+        }
+      }
       // Claim before sending, so a crash cannot produce a second /compact.
       const claimed = await queue.update(item.id, { state: "sending", preTokens: agent.usedTokens });
       // Before the send: one that throws may still have arrived.
@@ -295,23 +305,8 @@ async function sendContinuation<C>(io: TickIo<C>, client: C, item: CompactionReq
   }
 }
 
-type CompactionEvent = { agentId?: unknown; event?: unknown; at?: unknown; requestId?: unknown; cause?: unknown };
-
-/** The session hooks' records: PostCompact/SessionStart (`hooks/post-compact.mjs`) and cancels (`hooks/cancelled.mjs`). */
 async function compactionEvents(): Promise<CompactionEvent[]> {
-  try {
-    const raw = (await readFile(join(dataDir(), "compaction-events.jsonl"), "utf8")).slice(-65_536);
-    return raw.split("\n").flatMap((line) => {
-      try {
-        const event = JSON.parse(line) as unknown;
-        return event !== null && typeof event === "object" ? [event as CompactionEvent] : [];
-      } catch {
-        return [];
-      }
-    });
-  } catch {
-    return [];
-  }
+  return readCompactionEvents();
 }
 
 /**

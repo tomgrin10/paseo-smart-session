@@ -226,6 +226,12 @@ export const SettingsSchema = z.object({
     cacheLifetime: z.enum(["auto", "5m", "1h"]),
     minTokens: z.number(),
   }),
+  /** A background job that ended without its result reaching the agent wakes it once (`shared/silent-jobs.ts`). */
+  wakeOnSilentJobs: z.boolean(),
+  /** A ZeroSub move that cut work off is followed by one moved continuation (`a-move-never-drops-work`). */
+  wakeAfterMoves: z.boolean(),
+  /** The post-compaction note lists the agent's open Follow-up tasks; request_compaction names requests with no task. */
+  compactionTasks: z.boolean(),
 });
 
 /**

@@ -21,6 +21,12 @@ import { forgetAccountUse, logAccountUse } from "./account-log.ts";
 import { readAgents, readProviderUsage, withDaemon, type AgentRow } from "./daemon.ts";
 import { forgetWindowUsage, updateWindowUsage } from "./window-usage.ts";
 import { placementKey } from "../shared/account-log.ts";
+import { queueLastResort } from "./last-resort.ts";
+import { heldAgents } from "./idle-compact.ts";
+import { readSettings } from "./settings.ts";
+import { silentJobs } from "./silent-jobs.ts";
+import { SILENT_TAIL } from "../shared/silent-jobs.ts";
+import { contextHub } from "./context-push.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { onUsageListing } from "./usage-source.ts";
 import { cliLoginHash as cliHashOf, sha256 } from "./cli-login.ts";
@@ -38,6 +44,7 @@ import {
 } from "./store.ts";
 import { forgetAccounts, recordAccounts } from "./subscriptions.ts";
 import { fetchUpstreamUsage } from "./upstream.ts";
+import { nextUpstreamDelayMs, UPSTREAM_BASE_MS } from "./upstream-pace.ts";
 import {
   acceptReading,
   asCliReading,
@@ -52,16 +59,10 @@ import {
 const TICK_MS = 60_000;
 
 /**
- * How often to ask Anthropic directly.
- *
- * Paseo's reading is free but bounded at five minutes old, and there is no way to
- * force it to refresh — `forceRefresh` exists in the daemon but is not in the wire
- * schema, so a client cannot ask for it. Fetching upstream ourselves is what makes
- * the history actually true rather than approximately true. Three minutes keeps the
- * worst-case error under half of Paseo's, without asking more often than a Claude
- * Code session would on its own.
+ * How often to ask Anthropic directly: server/upstream-pace.ts. Paseo's own reading
+ * can be fifteen minutes old (0.20.3+) and a client cannot force it to refresh;
+ * fetching upstream ourselves keeps the history finer than that.
  */
-const UPSTREAM_TICK_MS = 3 * 60_000;
 
 /**
  * How stale things must get before Claude Code's on-disk cache is worth reading.
@@ -156,6 +157,7 @@ async function pollClaudeJson(): Promise<void> {
 const lastContext = new Map<string, number>();
 
 let lastUpstreamMs = 0;
+let upstreamDelayMs = UPSTREAM_BASE_MS;
 let lastSpendScanMs = 0;
 let authWarned = false;
 
@@ -177,13 +179,14 @@ async function pollSpend(): Promise<void> {
  *
  * Failure here is not an error worth stopping for: the daemon poll still runs, and
  * an expired credential is something only the user can fix, so it is said once
- * rather than every three minutes.
+ * rather than on every poll.
  */
 async function pollUpstream(): Promise<void> {
-  if (Date.now() - lastUpstreamMs < UPSTREAM_TICK_MS) return;
+  if (Date.now() - lastUpstreamMs < upstreamDelayMs) return;
   lastUpstreamMs = Date.now();
 
   const result = await fetchUpstreamUsage();
+  upstreamDelayMs = nextUpstreamDelayMs(result, upstreamDelayMs);
   if (result.kind === "needs-auth") {
     if (!authWarned) {
       authWarned = true;
@@ -243,8 +246,22 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     if (entries !== null) await onUsageListing(client, entries).catch((error) => console.error("[smart-session] usage card alignment failed", String(error)));
 
     const agents = await readAgents(client);
-    await logAccountUse(snapshot, agents).catch((error) => console.error("[smart-session] could not log account use", String(error)));
+    // Visible pills get this same reading (no read of their own): only changed ones, only to their subscribers.
+    try { contextHub.publish(agents, at); } catch (error) { console.error("[smart-session] context push failed", String(error)); }
+    // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
+    await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
+    const moves = await logAccountUse(snapshot, agents).catch((error) => { console.error("[smart-session] could not log account use", String(error)); return []; });
     await noteWindowUsage(snapshot, agents).catch((error) => console.error("[smart-session] could not update the window's cost", String(error)));
+    // A background job that ended unheard, or work a move cut off, wakes its agent once, from this same listing
+    // (`server/silent-jobs.ts`).
+    await silentJobs.observe(agents, {
+      enabled: async () => (await readSettings()).wakeOnSilentJobs,
+      movesEnabled: async () => (await readSettings()).wakeAfterMoves,
+      held: heldAgents,
+      tail: (agentId) => client.fetchAgentTimeline(agentId, { direction: "tail", limit: SILENT_TAIL, projection: "canonical" }),
+      send: async (agentId, text) => { await client.sendMessage(agentId, text); },
+      log: (line) => console.log(`[smart-session] ${line}`),
+    }, Date.now(), moves);
     for (const agent of agents) {
       if (agent.usedTokens === null || agent.maxTokens === null) continue;
       if (lastContext.get(agent.id) === agent.usedTokens) continue;

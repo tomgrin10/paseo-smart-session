@@ -5,8 +5,9 @@
  * Registered only when the host has `registerUsageSource`; on 0.14/0.15 nothing
  * happens. It reads what Smart Session already holds: the subscriptions view (ZeroSub's
  * usage and state files plus Smart Session's own account history, cached 10 s) and the
- * recorder's history. It polls nothing and opens no credential file; Paseo caches each
- * report for five minutes on top.
+ * recorder's history. It polls nothing and opens no credential file. Paseo caches each
+ * report for `USAGE_SOURCE_CACHE_TTL_MS` on top (five minutes before Paseo 0.20.3, which
+ * ignores the field).
  *
  * The id must never be Paseo's own `claude`: a taken id throws, and the daemon then
  * stops the whole plugin.
@@ -64,17 +65,32 @@ async function recordedLogin(now: number): Promise<SourceState["recorded"]> {
 
 let cached: { at: number; state: SourceState } | null = null;
 
+type Extras = ReturnType<typeof parseExtras>;
+let extrasCached: { at: number; home: string; extras: Extras } | null = null;
+
+/**
+ * Each ZeroSub account's email hash, plan and window labels, from ZeroSub's own files,
+ * read at most every ten seconds. Empty without ZeroSub. Shared: copy before changing.
+ */
+export async function zerosubExtras(now = Date.now()): Promise<Extras> {
+  const home = paseoHome();
+  if (extrasCached && extrasCached.home === home && now - extrasCached.at < CACHE_MS) return extrasCached.extras;
+  const id = await zerosubInstallId(home).catch(() => null);
+  const dir = join(home, "zerosub");
+  const [state, usage] = id === null ? [undefined, undefined] : await Promise.all([readJson(join(dir, "state.json")), readJson(join(dir, "usage.json"))]);
+  const extras = parseExtras(state, usage, sha256);
+  extrasCached = { at: now, home, extras };
+  return extras;
+}
+
 /** Everything the source answers from, read at most every ten seconds. */
 export async function sourceState(now = Date.now()): Promise<SourceState> {
   if (cached && now - cached.at < CACHE_MS) return cached.state;
   const [view, recorded] = await Promise.all([subscriptionsView(now), recordedLogin(now).catch(() => null)]);
   let zerosub: SourceState["zerosub"] = null;
   if (view.zerosub) {
-    const home = paseoHome();
-    const id = await zerosubInstallId(home).catch(() => null);
-    const dir = join(home, "zerosub");
-    const [state, usage] = id === null ? [undefined, undefined] : await Promise.all([readJson(join(dir, "state.json")), readJson(join(dir, "usage.json"))]);
-    const parsed = parseExtras(state, usage, sha256);
+    const shared = await zerosubExtras(now);
+    const parsed = { ...shared, extras: { ...shared.extras } };
     // The CLI login's extra usage comes from the recorder, which reads its usage response.
     const main = view.accounts.find((a) => a.family === "claude" && a.kind === "main");
     if (main && recorded?.extraUsage != null && parsed.extras[main.id]?.extraUsage == null) {
@@ -89,7 +105,18 @@ export async function sourceState(now = Date.now()): Promise<SourceState> {
 
 export function forgetSourceState(): void {
   cached = null;
+  extrasCached = null;
 }
+
+/**
+ * How long Paseo keeps a report of ours (`cacheTtlMs`, Paseo 0.20.3+, getpaseo/paseo#12346):
+ * just under the recorder's minute tick, so each tick's listing rebuilds ours. A build reads
+ * only what Smart Session already holds (ZeroSub's files, the recorder's history, the
+ * built-in report from the daemon's cache), so it costs no request upstream. What it buys:
+ * ours follows ZeroSub's readings and the numbers Paseo's own card shows within
+ * a minute, not five, and so differs from the card it stands in for less often (`usage-hide`).
+ */
+export const USAGE_SOURCE_CACHE_TTL_MS = 55_000;
 
 const InputSchema = z.object({ account: z.string().min(1), lead: z.boolean() });
 
@@ -107,6 +134,7 @@ export function contributeUsageSource(server: PluginServerContext): boolean {
       providers: ["claude"],
       icon: "assets/icon.svg",
       input: InputSchema,
+      cacheTtlMs: USAGE_SOURCE_CACHE_TTL_MS,
       discover: async (scope: UsageScopeIn) => discoverAccounts(await sourceState(), scope),
       fetch: async (input: z.infer<typeof InputSchema>) => {
         const state = await sourceState();

@@ -44,12 +44,19 @@ export function claudeWindowId(id: string): string {
   return canonicalWindowId(id);
 }
 
+/** Each row's canonical form, made once: rows come from the store's parse cache, so the same row object recurs. */
+const canonicalRows = new WeakMap<AccountSample, AccountSample>();
+
 /** Rows kept before the ids were made one scheme (`seven_day_opus`), read under the recorder's. */
 function canonicalRow(row: AccountSample): AccountSample {
   if (row.family !== "claude") return row;
+  const known = canonicalRows.get(row);
+  if (known !== undefined) return known;
   const windows: Record<string, AccountSample["windows"][string]> = {};
   for (const [id, window] of Object.entries(row.windows)) windows[claudeWindowId(id)] = window;
-  return { ...row, windows };
+  const canonical = { ...row, windows };
+  canonicalRows.set(row, canonical);
+  return canonical;
 }
 
 /** ZeroSub's reading as an account sample, with the window ids Smart Session uses. */

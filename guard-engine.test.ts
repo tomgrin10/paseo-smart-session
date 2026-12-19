@@ -468,9 +468,10 @@ test("reload during an unconfirmed stop or send asks for inspection", async t =>
     assert.equal((await f.store.read()).pauses[0].phase, "attention");
   }
 });
-test("a turn completed during cancellation does not restart", async t => {
+test("hold-ends-accounted: a turn reported completed after the hold's interrupt is still continued once (Paseo reports an interrupted turn as completed too)", async t => {
   const f = await fixture(t); await f.engine.tick(); await f.engine.turnEnded("a", "t1", "completed");
-  f.reset(); await f.engine.tick(); assert.deepEqual(f.calls.sent, []);
+  f.reset(); await f.engine.tick(); await f.engine.tick(); assert.deepEqual(f.calls.sent, ["a"]);
+  assert.notEqual((await f.store.read()).pauses[0].idle, true);
 });
 test("ordinary errors never restart; a quota rejection at 100% is resumed", async t => {
   const f = await fixture(t); f.agents[0].status = "error"; f.engine.quotaFailure("a", "Tool failed"); await f.engine.tick(); assert.equal((await f.store.read()).pauses.length, 0);
@@ -852,10 +853,33 @@ test("the card's usage is the agent's own account, not the CLI login's", async t
   const f = await fixture(t);
   f.usage({ fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available", windows: [{ id: "five_hour", usedPct: 47, resetsAt: iso(end) }] }] });
   const own: Usage = { fetchedAt: iso(base), providers: [{ providerId: "claude", status: "available", windows: [{ id: "five_hour", usedPct: 100, resetsAt: iso(end) }] }] };
-  const view = { usageFor: () => own, failsOver: () => false, switchesAtLimit: () => false, roomSince: () => null, movedSince: () => false, continuedElsewhere: () => false, nextRoom: () => null, moveTarget: () => null, accountId: () => null, pinned: () => false };
+  const view = { usageFor: () => own, failsOver: () => false, switchesAtLimit: () => false, roomSince: () => null, movedSince: () => false, continuedElsewhere: () => false, nextRoom: () => null, moveTarget: () => null, roomTarget: () => null, limitWindow: () => null, accountId: () => null, pinned: () => false };
   const events: { usedPct: number | null }[] = [];
   const engine = new Engine(f.store, async () => policyOf(), async work => work(f.client), () => base, undefined,
     async (_a, n) => { events.push(n.data); }, client => client.listProviderUsage(), async () => view);
   await engine.tick(); await engine.deliverTimeline();
   assert.deepEqual(events.map(e => e.usedPct), [100]);
+});
+
+test("hold-ends-accounted: a hold a person ends records why nothing was sent", async t => {
+  for (const [end, reason] of [["opt-out", "opted-out"], ["release", "released-by-person"], ["dismiss", "dismissed"]] as const) {
+    const f = await fixture(t); await f.engine.tick();
+    const [held] = (await f.store.read()).pauses;
+    if (end === "opt-out") await f.engine.setProtection("a", false, "pill");
+    if (end === "release") await f.engine.cancelResume("a");
+    if (end === "dismiss") await f.engine.dismissPause("a", held.id);
+    f.reset(); await f.engine.tick(); await f.engine.tick();
+    const [ended] = (await f.store.read()).pauses;
+    assert.deepEqual(f.calls.sent, [], `${end}: the person chose to continue it themselves`);
+    assert.equal(ended.phase, "cancelled");
+    assert.deepEqual([ended.followUp?.outcome, ended.followUp?.reason], ["skipped", reason]);
+  }
+});
+test("hold-ends-accounted invariant: every ended hold records what followed it", async t => {
+  const f = await fixture(t); await f.engine.tick(); f.reset(); await f.engine.tick();
+  assert.deepEqual([(await f.store.read()).pauses[0].followUp?.outcome, (await f.store.read()).pauses[0].followUp?.reason], ["sent", "reset"]);
+  const g = await fixture(t); g.agents[0].status = "idle"; g.agents[0].activeTurn = null; await g.engine.tick(); g.reset(); await g.engine.tick();
+  const idle = (await g.store.read()).pauses[0];
+  assert.deepEqual(g.calls.sent, [], "a hold that stopped nothing wakes nothing");
+  assert.deepEqual([idle.phase, idle.followUp?.outcome, idle.followUp?.reason], ["resumed", "skipped", "nothing-running"]);
 });

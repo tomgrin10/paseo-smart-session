@@ -47,16 +47,66 @@ export interface Block {
   readonly scope?: string;
 }
 
-/** One instant format, whatever spelling the source used. */
-function normalize(value: string | null): string | null {
-  if (value === null) return null;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+/**
+ * `Date.parse`, remembered for one segmentation. A history repeats the same reset
+ * instant across thousands of readings, and parsing each again (in the sort's
+ * comparator, too) was most of the plugin's idle CPU (2026-12).
+ */
+type ParseMs = (value: string) => number;
+
+function parseCache(): ParseMs {
+  const seen = new Map<string, number>();
+  return (value) => {
+    let ms = seen.get(value);
+    if (ms === undefined) {
+      ms = Date.parse(value);
+      seen.set(value, ms);
+    }
+    return ms;
+  };
 }
 
-function sameWindow(a: string | null, b: string | null): boolean {
-  if (a === null || b === null) return a === b;
-  return Math.abs(Date.parse(a) - Date.parse(b)) <= SAME_WINDOW_TOLERANCE_MS;
+/**
+ * Each reading's instant, parsed and spelled once per reading object. The server's store
+ * hands back the same row objects on every read, so a view rebuilt every few seconds
+ * parses only the readings that are new. Readings are never changed after they are made.
+ */
+const instants = new WeakMap<UsageSample, { readonly ms: number; readonly t: string | null }>();
+
+function instantOf(sample: UsageSample): { readonly ms: number; readonly t: string | null } {
+  let known = instants.get(sample);
+  if (known === undefined) {
+    const ms = Date.parse(effectiveAt(sample));
+    // An unparseable instant throws where it is used, as `toISOString` always did.
+    known = { ms, t: Number.isNaN(ms) ? null : new Date(ms).toISOString() };
+    instants.set(sample, known);
+  }
+  return known;
+}
+
+/**
+ * A window's reported reset, parsed and put in one instant format (whatever spelling the
+ * source used) once per window object, like `instantOf`.
+ */
+interface Reset { readonly ms: number; readonly iso: string | null }
+const resets = new WeakMap<WindowSample, Reset>();
+
+function resetOf(window: WindowSample): Reset | null {
+  if (window.resetsAt === null) return null;
+  let known = resets.get(window);
+  if (known === undefined) {
+    const ms = Date.parse(window.resetsAt);
+    known = { ms, iso: Number.isNaN(ms) ? null : new Date(ms).toISOString() };
+    resets.set(window, known);
+  }
+  return known;
+}
+
+/** Whether a held reset (`a`, already normalized) and a reported one (`b`) are the same window. */
+function sameWindow(a: string | null, b: WindowSample, parse: ParseMs): boolean {
+  const reported = resetOf(b);
+  if (a === null || reported === null) return a === b.resetsAt;
+  return Math.abs(parse(a) - reported.ms) <= SAME_WINDOW_TOLERANCE_MS;
 }
 
 /**
@@ -66,10 +116,11 @@ function sameWindow(a: string | null, b: string | null): boolean {
  * reset is the provider revising the window we are already in, never a rollover —
  * treating it as one attributes the rest of the block to the wrong occurrence.
  */
-function isRollover(current: string | null, next: string | null): boolean {
-  if (next === null) return false;
+function isRollover(current: string | null, next: WindowSample, parse: ParseMs): boolean {
+  const reported = resetOf(next);
+  if (reported === null) return false;
   if (current === null) return true;
-  return Date.parse(next) - Date.parse(current) > SAME_WINDOW_TOLERANCE_MS;
+  return reported.ms - parse(current) > SAME_WINDOW_TOLERANCE_MS;
 }
 
 interface OpenBlock {
@@ -79,6 +130,8 @@ interface OpenBlock {
   notStarted?: boolean;
   scope?: string;
   points: BlockPoint[];
+  /** The last point's instant, already parsed. */
+  lastMs: number;
   gaps: Gap[];
 }
 
@@ -116,62 +169,69 @@ export function segmentBlocks(
   options: { readonly gapMs?: number } = {},
 ): Block[] {
   const gapMs = options.gapMs ?? 15 * 60 * 1000;
-  const ordered = [...samples].sort((a, b) => Date.parse(effectiveAt(a)) - Date.parse(effectiveAt(b)));
+  const parse = parseCache();
+  // Each reading's instant parsed once, not on every comparison; the same comparator, so the same order.
+  const ordered = samples
+    .map((sample) => ({ sample, instant: instantOf(sample) }))
+    .sort((a, b) => a.instant.ms - b.instant.ms);
 
   const open = new Map<string, OpenBlock>();
   const sealed: Block[] = [];
 
-  for (const sample of ordered) {
+  for (const { sample, instant } of ordered) {
+    const { ms } = instant;
     // One instant format in, whatever the source spelled it as.
-    const t = new Date(Date.parse(effectiveAt(sample))).toISOString();
+    const t = instant.t ?? new Date(ms).toISOString();
     for (const [windowId, window] of Object.entries(sample.windows)) {
       const current = open.get(windowId);
       if (current === undefined) {
-        open.set(windowId, startBlock(windowId, window, t));
+        open.set(windowId, startBlock(windowId, window, t, ms));
         continue;
       }
 
-      if (isRollover(current.resetsAt, window.resetsAt)) {
+      if (isRollover(current.resetsAt, window, parse)) {
         // A stretch with no window open gives way to the window that starts; it held nothing.
         if (!(current.notStarted && current.points.every((p) => p.pct === 0))) sealed.push(seal(current));
-        open.set(windowId, startBlock(windowId, window, t));
+        open.set(windowId, startBlock(windowId, window, t, ms));
         continue;
       }
 
       // No reset reported after the held window's reset passed: that window is over and no new one
       // has started (the provider says 0% with no reset until the next use). Keeping the reading in
       // the old block showed a fresh reading as "reset · was Wed 3:59 PM".
-      if (window.resetsAt === null && current.resetsAt !== null && Date.parse(t) >= Date.parse(current.resetsAt)) {
+      if (window.resetsAt === null && current.resetsAt !== null && ms >= parse(current.resetsAt)) {
         sealed.push(seal(current));
-        open.set(windowId, { ...startBlock(windowId, window, t), notStarted: true });
+        open.set(windowId, { ...startBlock(windowId, window, t, ms), notStarted: true });
         continue;
       }
 
       // Not a rollover: adopt a reset instant we did not have, keep the one we did.
-      if (current.resetsAt === null && window.resetsAt !== null) current.resetsAt = normalize(window.resetsAt);
-      else if (!sameWindow(current.resetsAt, window.resetsAt) && window.resetsAt !== null) {
+      if (current.resetsAt === null && window.resetsAt !== null) current.resetsAt = resetOf(window)!.iso;
+      else if (!sameWindow(current.resetsAt, window, parse) && window.resetsAt !== null) {
         // Reported earlier than what we hold — a revision. Keep the block, take the value.
-        current.resetsAt = normalize(window.resetsAt);
+        current.resetsAt = resetOf(window)!.iso;
       }
 
       const previous = current.points[current.points.length - 1]!;
-      if (Date.parse(t) - Date.parse(previous.t) > gapMs) {
+      if (ms - current.lastMs > gapMs) {
         current.gaps.push({ from: previous.t, to: t });
       }
       current.points.push({ t, pct: window.pct });
+      current.lastMs = ms;
     }
   }
 
   for (const current of open.values()) sealed.push(seal(current));
-  return sealed.sort((a, b) => Date.parse(a.firstSeenAt) - Date.parse(b.firstSeenAt));
+  return sealed.sort((a, b) => parse(a.firstSeenAt) - parse(b.firstSeenAt));
 }
 
-function startBlock(windowId: string, window: WindowSample, t: string): OpenBlock {
+function startBlock(windowId: string, window: WindowSample, t: string, ms: number): OpenBlock {
   return {
     windowId,
-    resetsAt: normalize(window.resetsAt),
+    resetsAt: resetOf(window)?.iso ?? null,
     ...(window.scope !== undefined ? { scope: window.scope } : {}),
     points: [{ t, pct: window.pct }],
+    lastMs: ms,
     gaps: [],
   };
 }

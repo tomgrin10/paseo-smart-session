@@ -336,6 +336,30 @@ is answered, where main showed `Compaction canceled.`. In the 0.17.4 install: `a
 - So the hooks read the "stopped" notice (`hooks/killed-jobs.mjs`); prevention is outside the plugin: hold reloads while
   agents have background work, and don't refresh an agent that has some.
 
+### 3.8 Turning Claude Code's auto-compact off per session — measured against 2.1.337 (2026-12-16)
+
+Read from the binary (`strings` on `~/.local/share/claude/versions/2.1.337`), then confirmed with throwaway
+`claude -p --model haiku --setting-sources ""` sessions; `auto-compact-live.test.ts` repeats the check on demand.
+
+- Auto-compact is on when neither `DISABLE_COMPACT` nor `DISABLE_AUTO_COMPACT` is set in the process env and the
+  `autoCompactEnabled` setting (default `true`, readable from settings or the legacy global config) is true. The same
+  test gates the threshold compaction and the prompt-too-long ("reactive") one, so the switch turns both off.
+- `/compact` is enabled unless `DISABLE_COMPACT` is set (`isEnabled: () => !DISABLE_COMPACT`). With
+  `DISABLE_COMPACT=1` a `/compact` answers "/compact isn't available in this environment." With
+  `DISABLE_AUTO_COMPACT=1` it compacts and writes a `compact_boundary`. So `DISABLE_COMPACT` is never usable here: it
+  would block Smart Session's own compaction.
+- `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` only lowers the threshold (the schema's words: "effective_window minus the summary
+  buffer, lowered further by CLAUDE_AUTOCOMPACT_PCT_OVERRIDE when set"); it cannot move it up or turn it off.
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` sets the window, clamped to the model's.
+- The hard wall stays with auto-compact off: a request at or above the window less 3,000 tokens is `blocked`, and the
+  turn ends with an error instead of a compaction. The session is then idle, which is when Smart Session delivers.
+- The env on the launched process is honoured: with `DISABLE_AUTO_COMPACT=1` the debug log has no `autocompact:` line
+  at all (Claude Code logs one each time it weighs an automatic compaction); without it, with a 3% override, it logs
+  `level=compact`. Paseo's `agent.session_open` `request.env` reaches the Claude process (seen in `/proc/<pid>/environ`
+  of live sessions for `SMART_SESSION_TOOLS`).
+- So a managed session launches with `DISABLE_AUTO_COMPACT=1`, and Smart Session's last resort (`server/last-resort.ts`)
+  replaces Claude Code's threshold.
+
 ## 4. Triggering compaction
 
 - `/compact [instructions]` is a **root-only** command; Paseo knows it and forwards it:

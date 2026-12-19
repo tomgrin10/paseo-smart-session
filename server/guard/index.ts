@@ -30,6 +30,7 @@ import {
   moveNowRpc,
   runtimeRpc,
   setProtectionRpc,
+  statusFeed,
   statusRpc,
   type Governor,
 } from "../../shared/guard/contracts.ts";
@@ -38,6 +39,7 @@ import { agentGuardSummary, callerProtection, heldUntil } from "../../shared/gua
 import { moveWaitLine } from "../../shared/guard/hold.ts";
 import { sharedDaemon } from "../daemon.ts";
 import { freshestUsage } from "../store.ts";
+import { readTurnEnd } from "../hooklib/turn-end.mjs";
 import type { Connect, GuardClient } from "./client.ts";
 import { Engine, type ReadAccounts } from "./engine.ts";
 import { WorkspaceLabels } from "./labels.ts";
@@ -54,6 +56,7 @@ import { limitNotice, turnRows, type TurnRow } from "../../shared/guard/limit-no
 import { pluginCaller, PluginUnreachableError, type CallPlugin } from "../call-plugin/index.ts";
 import { AttentionReporter } from "../call-plugin/attention.ts";
 import { guardAttentionItems } from "../../shared/guard/attention.ts";
+import { ValueFeed, serveFeed } from "../feed.ts";
 
 /** How many timeline rows to read back for a finished turn's limit notice (as ZeroSub). */
 const NOTICE_ROWS = 40;
@@ -170,6 +173,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   const engine = new Engine(store, readPolicy, connect, Date.now, options.processes ?? new LinuxProcessControl(), publish, readUsage, readAccounts);
   // Seam C: the guard asks ZeroSub to move a session at its threshold (`Engine.askMove`).
   engine.zerosubPluginId = () => zerosubInstallId();
+  // `idle-jobs-run` on a daemon whose listing has no `backgroundWork`: the Stop hook's record of the last turn end.
+  engine.endedWithTasks = (agentId) => readTurnEnd(agentId)?.background === true;
   const recovery = new TransientRecovery({
     ...options.transient,
     policy: async () => (await readPolicy()).retryTransientErrors,
@@ -307,6 +312,7 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
       }
       current = null;
       if (stopped) return;
+      statusChanged();
       if (again) {
         again = false;
         void refresh();
@@ -338,10 +344,11 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   const afterAction = () => {
     void engine.deliverTimeline();
     void labels.refresh();
+    statusChanged();
   };
 
-  server.handle(statusRpc, async (_, context) => {
-    runtime = context.paseo;
+  /** `statusRpc`'s answer, also what the status feed pushes. */
+  const readStatus = async () => {
     const policy = await readPolicyOrDefaults();
     let state = emptyState();
     let stateError: string | null = null;
@@ -363,7 +370,17 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
       policy,
       providers: providerRows(policy),
     };
+  };
+  server.handle(statusRpc, async (_, context) => {
+    runtime = context.paseo;
+    return readStatus();
   });
+  // Paseo 0.17.1+: the same answer pushed when it changes (after each pass and each action), so the pill, the sidebar
+  // row and the chat card follow a pause at once with no client poll (`push-before-poll`). `checkedAt` moves every
+  // pass and nothing draws it, so it alone pushes nothing. An older host refuses the feed and its clients keep polling.
+  const statusValues = new ValueFeed({ read: readStatus, key: ({ checkedAt: _checkedAt, ...rest }) => JSON.stringify(rest) });
+  serveFeed(server, statusFeed, statusValues);
+  const statusChanged = () => void statusValues.changed();
 
   server.handle(agentStatusRpc, async ({ agentId }) => {
     const policy = await readPolicyOrDefaults();
@@ -413,7 +430,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   });
   server.handle(moveNowRpc, async ({ agentId, pauseId }) => {
     await requireOwner();
-    const result = await engine.moveNow(agentId, pauseId);
+    // The daemon's clock zone isn't the reader's: times go out in UTC, said so.
+    const result = await engine.moveNow(agentId, pauseId, (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`);
     afterAction();
     void refresh();
     return result;

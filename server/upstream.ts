@@ -18,6 +18,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { retryAfterMs } from "./upstream-pace.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -30,7 +31,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 export type UpstreamResult =
   | { readonly kind: "ok"; readonly body: unknown }
   | { readonly kind: "needs-auth" }
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | { readonly kind: "unavailable"; readonly reason: string; readonly status?: number; readonly retryAfterMs?: number | null };
 
 /**
  * The OAuth access token, from the file Claude Code writes or from the keychain.
@@ -107,7 +108,14 @@ export async function fetchUpstreamUsage(): Promise<UpstreamResult> {
   }
 
   if (response.status === 401 || response.status === 403) return { kind: "needs-auth" };
-  if (!response.ok) return { kind: "unavailable", reason: `usage API returned ${response.status}` };
+  if (!response.ok) {
+    return {
+      kind: "unavailable",
+      reason: `usage API returned ${response.status}`,
+      status: response.status,
+      retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
+    };
+  }
 
   try {
     return { kind: "ok", body: (await response.json()) as unknown };

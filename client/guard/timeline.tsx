@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
@@ -10,6 +10,7 @@ import { formatClock, formatDuration } from "../../shared/format.ts";
 import { formatMoment } from "../../shared/forecast.ts";
 import { Button, TextLink, text, useNow } from "../kit.tsx";
 import { Spinner } from "../motion.tsx";
+import { guardFailing, guardSnapshot, publishGuard, subscribeGuard } from "./status.ts";
 import { raised, tabular, withAlpha } from "../theme.ts";
 
 const providerName = (id: string) => (id === "claude" ? "Claude" : id === "codex" ? "Codex" : id);
@@ -29,37 +30,24 @@ export function GuardTimelineItem({ theme, agentId, item, layout, openOverview }
   const readStatus = useRpc(statusRpc);
   const resumeNow = useRpc(resumeNowRpc);
   const dismissPause = useRpc(dismissPauseRpc);
-  const [pause, setPause] = useState<Pause | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  // The bundle's one status reading (`client/guard/status.ts`): pushed by the server, or its fallback poll. The card
+  // holds no poll of its own (`push-before-poll`).
+  const status = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
+  const failing = useSyncExternalStore(subscribeGuard, guardFailing, guardFailing);
+  const loaded = status !== null;
+  const pause: Pause | null = status?.pauses.find((p) => p.id === item.data.pauseId && p.agentId === agentId) ?? null;
   const [action, setAction] = useState<"resume" | "dismiss" | null>(null);
   const busy = action !== null;
   const [error, setError] = useState<string | null>(null);
-  const [statusError, setStatusError] = useState<string | null>(null);
   const live = ["paused", "recovery"].includes(item.data.event);
+  const statusError = live && failing ? "Couldn't check this pause. Retrying." : null;
   const now = useNow(live && pause?.phase === "waiting" ? 15_000 : 60_000);
-  useEffect(() => {
-    if (!live) return;
-    setPause(null); setLoaded(false); setError(null); setStatusError(null);
-    let stopped = false, pending = false;
-    const refresh = async () => {
-      if (pending || stopped) return;
-      pending = true;
-      try {
-        const status = await readStatus({});
-        if (!stopped) { setPause(status.pauses.find((p) => p.id === item.data.pauseId && p.agentId === agentId) ?? null); setLoaded(true); setStatusError(null); }
-      } catch { if (!stopped) setStatusError("Couldn't check this pause. Retrying."); }
-      finally { pending = false; }
-    };
-    void refresh(); const timer = setInterval(() => void refresh(), 5000);
-    return () => { stopped = true; clearInterval(timer); };
-  }, [readStatus, agentId, item.data.event, item.data.pauseId]);
   const act = async (kind: "resume" | "dismiss") => {
     if (busy) return;
     setAction(kind); setError(null);
     try {
       await (kind === "resume" ? resumeNow : dismissPause)({ agentId, pauseId: item.data.pauseId });
-      const status = await readStatus({});
-      setPause(status.pauses.find((p) => p.id === item.data.pauseId && p.agentId === agentId) ?? null);
+      publishGuard(await readStatus({}));
     } catch {
       setError(kind === "resume" ? "Resume could not be confirmed. Check the session before trying again."
         : "Dismissal could not be confirmed. Check the pause; retrying dismissal sends no message.");

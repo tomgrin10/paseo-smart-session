@@ -69,11 +69,30 @@ export const CompactionRequestSchema = z.object({
   /**
    * Who started it: absent for an agent's own request (and every row from before this field); `idle-cache` for
    * "Compact before the prompt cache expires", which the person turned on (`shared/idle-compact.ts`). Never retried
-   * after a cancel and never followed by a continuation.
+   * after a cancel and never followed by a continuation. `last-resort` when the session passed the last-resort line
+   * (`lastResortLine`) with no compaction of its own: Smart Session's own, with the state file and a continuation,
+   * retried like the agent's own.
    */
-  origin: z.enum(["idle-cache"]).optional(),
+  origin: z.enum(["idle-cache", "last-resort"]).optional(),
+  /** When startup re-queued it after a restart lost it (`queue.recoverLost`); absent otherwise. */
+  recoveredAt: z.string().optional(),
 });
 export type CompactionRequest = z.infer<typeof CompactionRequestSchema>;
+
+/** What a queued request fails with when its session was archived, or never came back within `LOST_CAP_MS`. */
+export const GONE = "The session was archived, or did not come back within 6 hours.";
+
+/** What versions before 3.9.7 wrote for a session that was only closed or not yet listed after a restart. */
+export const LEGACY_GONE = "The target session is gone.";
+
+/**
+ * How long a queued compaction waits for its session to come back after a restart, and how far back startup looks for
+ * one a restart lost. A restart lists every session closed until it reopens; that is not gone.
+ */
+export const LOST_CAP_MS = 6 * 60 * 60_000;
+
+/** The last resort never queues within this long of the session's previous compaction request. */
+export const LAST_RESORT_COOLDOWN_MS = 10 * 60_000;
 
 /** Whether the context emptied the way a compaction empties it, not by a few tokens. */
 export function landed(preTokens: number | null, usedTokens: number): boolean {
@@ -162,6 +181,7 @@ export function cancelledError(verdict: RetryVerdict): string {
 export function compactionLine(item: CompactionRequest | undefined, now: number): string {
   if (item === undefined) return "None yet";
   if ((item.state === "pending" || item.state === "sending") && item.origin === "idle-cache") return "Queued · before the prompt cache expires";
+  if ((item.state === "pending" || item.state === "sending") && item.origin === "last-resort") return "Queued · past the last-resort line, sent when this turn ends";
   if (item.state === "pending" || item.state === "sending") return item.attempt > 0 ? `Interrupted · retry ${item.attempt} sent when idle` : "Queued · sent when this turn ends";
   if (item.state === "failed") return `Failed ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   if (item.state === "cancelled" && item.origin === "idle-cache") return `Skipped · busy or too late · ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
@@ -181,7 +201,7 @@ export function compactionLine(item: CompactionRequest | undefined, now: number)
   const when = formatRelative(confirmed, now);
   const sizes = item.preTokens !== null && item.postTokens !== null ? ` · ${formatCompactTokens(item.preTokens)} → ${formatCompactTokens(item.postTokens)}` : "";
   const continued = continuationNote(item, Date.parse(confirmed), now);
-  const why = item.origin === "idle-cache" ? " · before the prompt cache expired" : "";
+  const why = item.origin === "idle-cache" ? " · before the prompt cache expired" : item.origin === "last-resort" ? " · at the last-resort line" : "";
   return `${when}${sizes}${why}${item.attempt > 0 ? ` · on retry ${item.attempt}` : ""}${continued === null ? "" : ` · ${continued}`}`;
 }
 
@@ -263,6 +283,8 @@ export function retryRequest(item: CompactionRequest, id: string, createdAt: str
     retriedBy: null,
     cancelledAt: null,
     cancelCause: null,
+    // A last-resort retry is still the last resort: its card and Last compaction say so.
+    ...(item.origin === "last-resort" ? { origin: "last-resort" as const } : {}),
   };
 }
 
@@ -307,7 +329,15 @@ export const requestCompaction = defineRpc({
     continuationMessage: z.string().min(1).nullable().optional(),
   }),
   // `joined`: the agent already had a request waiting (a retry, or its own earlier ask), which now carries this one.
-  output: z.object({ request: CompactionRequestSchema, joined: z.boolean().optional() }),
+  // `unmapped`: the last summary's pending items that map to no state-file line or Follow-up task, each listed once
+  // (`no-pending-item-lives-only-in-a-summary`).
+  output: z.object({
+    request: CompactionRequestSchema,
+    joined: z.boolean().optional(),
+    unmapped: z.array(z.object({ text: z.string(), group: z.string().nullable() })).optional(),
+    // `undisposed`: developer turns Follow-up has no task for yet, each named once (`open-tasks-survive-compaction`).
+    undisposed: z.array(z.object({ turn: z.string(), at: z.string(), words: z.string() })).optional(),
+  }),
 });
 
 export const listCompactions = defineRpc({

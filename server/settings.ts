@@ -98,6 +98,22 @@ export interface Settings {
    * the agent did not ask for.
    */
   readonly idleCompact: IdleCompactSettings;
+  /**
+   * `every-background-job-reports-its-outcome`: an agent whose background job ended without its result reaching it gets
+   * one short message (`server/silent-jobs.ts`). On by default; false turns it off (kill switch).
+   */
+  readonly wakeOnSilentJobs: boolean;
+  /**
+   * `a-move-never-drops-work`: a ZeroSub move that cut off a running turn or ended background jobs is followed by one
+   * moved continuation once the agent is idle (`server/silent-jobs.ts`). On by default; false turns it off.
+   */
+  readonly wakeAfterMoves: boolean;
+  /**
+   * `open-tasks-survive-compaction`: the post-compaction pointer lists the agent's open Follow-up tasks, and
+   * `request_compaction` names developer turns with no task yet (`server/hooklib/open-work.mjs`). On by default; false
+   * turns both off. Nothing changes without Follow-up either way.
+   */
+  readonly compactionTasks: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -114,6 +130,9 @@ export const DEFAULT_SETTINGS: Settings = {
   shedThresholds: DEFAULT_SHED_THRESHOLDS,
   accountsReport: DEFAULT_REPORT_SETTINGS,
   idleCompact: DEFAULT_IDLE_COMPACT,
+  wakeOnSilentJobs: true,
+  wakeAfterMoves: true,
+  compactionTasks: true,
 };
 
 const filePath = () => join(dataDir(), "settings.json");
@@ -141,6 +160,9 @@ export async function readSettings(): Promise<Settings> {
       shedThresholds: normalizeShedThresholds(raw.shedThresholds),
       accountsReport: normalizeReportSettings(raw.accountsReport),
       idleCompact: normalizeIdleCompact(raw.idleCompact),
+      wakeOnSilentJobs: raw.wakeOnSilentJobs !== false,
+      wakeAfterMoves: raw.wakeAfterMoves !== false,
+      compactionTasks: raw.compactionTasks !== false,
     };
   } catch {
     cached = DEFAULT_SETTINGS;
@@ -164,6 +186,9 @@ export async function writeSettings(patch: Partial<Settings>): Promise<Settings>
     shedThresholds: normalizeShedThresholds(next.shedThresholds),
     accountsReport: normalizeReportSettings(next.accountsReport),
     idleCompact: normalizeIdleCompact(next.idleCompact),
+    wakeOnSilentJobs: next.wakeOnSilentJobs !== false,
+    wakeAfterMoves: next.wakeAfterMoves !== false,
+    compactionTasks: next.compactionTasks !== false,
   };
   await mkdir(dataDir(), { recursive: true });
   const target = filePath();

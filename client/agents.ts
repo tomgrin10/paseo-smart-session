@@ -34,6 +34,19 @@ export interface AgentDirectory {
   dispose(): Promise<void>;
 }
 
+/** Context occupancy per agent, whichever way this bundle learns it: the directory here, or `host-agents.ts`. */
+export interface UsageReader {
+  usage(agentId: string): Pick<DirectoryAgent, "usedTokens" | "maxTokens"> | undefined;
+  subscribe(listener: () => void): () => void;
+  version(): number;
+  /** Reads this agent's usage again, where usage is read on demand (Paseo 0.20+); the directory has it live. */
+  refresh?(agentId: string): void;
+}
+
+export function directoryUsage(agents: AgentDirectory): UsageReader {
+  return { usage: (agentId) => agents.current().get(agentId), subscribe: agents.subscribe, version: agents.version };
+}
+
 /** The lean shapes this needs from the agent directory, which carries far more. */
 interface ListedAgent {
   readonly id?: string;

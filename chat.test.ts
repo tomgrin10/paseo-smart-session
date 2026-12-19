@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compactionInstructions, resumeInstructions } from "./shared/governor.ts";
 import { PolicySchema } from "./shared/guard/policy.ts";
-import { promptCard, smartSessionTool, toolRow } from "./shared/chat.ts";
+import { chatToolRow, promptCard, smartSessionTool, toolRow } from "./shared/chat.ts";
 
 const out = (text: string) => ({ type: "unknown", input: {}, output: { content: [{ type: "text", text }] } });
 
@@ -17,6 +17,21 @@ test("only Smart Session's own tools are claimed, under Claude's and Codex's nam
   assert.equal(smartSessionTool("checkpoint"), null);
   assert.equal(smartSessionTool("mcp__smart-session__unknown_tool"), null);
   assert.equal(toolRow("Bash", "completed", {}, null), null);
+});
+
+test("the call's MCP server and tool (Paseo 0.20.3) decide first, the name stays the fallback", () => {
+  // Paseo names the server and tool on the call, so a spelling no regex knows still lands.
+  assert.equal(smartSessionTool("smart_session_checkpoint", { server: "smart-session", tool: "checkpoint" }), "checkpoint");
+  assert.equal(smartSessionTool("odd-spelling", { server: "paseo", tool: "smart_budget_status" }), "budget_status");
+  // When Paseo says it is another server's tool, a name that looks like ours doesn't win.
+  assert.equal(smartSessionTool("mcp__smart-session__checkpoint", { server: "notes-kit", tool: "checkpoint" }), null);
+  assert.equal(smartSessionTool("x", { server: "paseo", tool: "checkpoint" }), null);
+  assert.equal(smartSessionTool("x", { server: "smart-session", tool: "unknown_tool" }), null);
+  // No identity (older daemon, or Paseo couldn't split the name): the name decides, as before.
+  assert.equal(smartSessionTool("mcp__paseo__smart_checkpoint", undefined), "checkpoint");
+  assert.equal(toolRow("smart_session_checkpoint", "running", {}, null, { server: "smart-session", tool: "checkpoint" })?.tool, "checkpoint");
+  // chatToolRow reads the same identity: a routine tool stays in Paseo's group either way.
+  assert.equal(chatToolRow("smart_session_checkpoint", "running", {}, null, { server: "smart-session", tool: "checkpoint" }), null);
 });
 
 test("context and budget calls read as one line with the numbers that matter", () => {

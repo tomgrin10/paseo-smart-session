@@ -132,6 +132,33 @@ export async function realign(client: DaemonClient): Promise<void> {
 
 let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 let registered = false;
+/** Login hash → the built-in reading (`fetchedAt`) its expiry refresh already ran for. */
+const firedFor = new Map<string, string>();
+
+/**
+ * When to refresh ours against the soonest built-in reading to expire, and which of ours:
+ * null when none is due. Each reading gets one expiry refresh. `DAEMON_TTL_MS` is the
+ * daemon's default; Paseo 0.20.3 keeps Claude's own report for 15 minutes
+ * (getpaseo/paseo#12346), so past the 5-minute mark the same reading is still served from
+ * cache, and without this every minute tick would refresh ours against it again. A newer
+ * reading reaches ours through `behind()` on the next tick either way. Pure, for the tests.
+ */
+export function expiryPlan(
+  readings: Iterable<{ ours: string; fetchedAt: string; fired: string | undefined }>,
+  now: number,
+): { delay: number; ids: string[] } | null {
+  let soonest: number | null = null;
+  const ids: string[] = [];
+  for (const r of readings) {
+    if (r.fired === r.fetchedAt) continue;
+    const at = Date.parse(r.fetchedAt) + DAEMON_TTL_MS + EXPIRY_SLACK_MS;
+    if (!Number.isFinite(at)) continue;
+    if (soonest === null || at < soonest) soonest = at;
+    ids.push(r.ours);
+  }
+  if (soonest === null || ids.length === 0) return null;
+  return { delay: Math.max(EXPIRY_SLACK_MS, soonest - now), ids };
+}
 
 /**
  * One timer for the soonest built-in report to expire among the logins we show: at that
@@ -149,26 +176,23 @@ function scheduleExpiry(): void {
   }
   if (expiryTimer !== null) clearTimeout(expiryTimer);
   expiryTimer = null;
-  let soonest: number | null = null;
-  const ids: string[] = [];
+  const current: { hash: string; ours: string; fetchedAt: string; fired: string | undefined }[] = [];
   for (const [hash, ours] of oursByHash) {
     const reading = byHash.get(hash);
-    if (!reading?.current) continue;
-    const at = Date.parse(reading.fetchedAt) + DAEMON_TTL_MS + EXPIRY_SLACK_MS;
-    if (!Number.isFinite(at)) continue;
-    if (soonest === null || at < soonest) soonest = at;
-    ids.push(ours);
+    if (reading?.current) current.push({ hash, ours, fetchedAt: reading.fetchedAt, fired: firedFor.get(hash) });
   }
-  if (soonest === null || ids.length === 0) return;
+  const plan = expiryPlan(current, Date.now());
+  if (plan === null) return;
+  const due = current.filter((r) => plan.ids.includes(r.ours));
   // The recorder's next tick reschedules this; the timer only closes the gap between ticks.
-  const delay = Math.max(EXPIRY_SLACK_MS, soonest - Date.now());
   expiryTimer = setTimeout(() => {
     expiryTimer = null;
+    for (const r of due) firedFor.set(r.hash, r.fetchedAt);
     void withDaemon(async (client) => {
-      const entries = await listReports(client, { reportIds: ids, forceRefresh: true });
+      const entries = await listReports(client, { reportIds: plan.ids, forceRefresh: true });
       if (entries) capture(entries, () => null);
     }).catch(() => undefined);
-  }, delay);
+  }, plan.delay);
   expiryTimer.unref?.();
 }
 
@@ -177,6 +201,7 @@ export function forgetBuiltin(): void {
   byHash.clear();
   oursByHash.clear();
   builtFrom.clear();
+  firedFor.clear();
   if (expiryTimer !== null) clearTimeout(expiryTimer);
   expiryTimer = null;
 }

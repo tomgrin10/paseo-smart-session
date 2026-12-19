@@ -7,7 +7,8 @@
  * (`shared/builtin-usage.ts`). So a built-in card steps aside, beside our card for the
  * same login, when the two show the same numbers, or when it shows a reading the server
  * knows ours is at least as new as (`supersedes`: a 429 kept its last good reading, or a
- * reset passed since). Any other difference means Paseo's may be newer: both stay.
+ * reset passed since; Paseo 0.20.3 shows that kept reading as available for up to 30 minutes,
+ * getpaseo/paseo#12346, so this matters more there, not less). Any other difference means Paseo's may be newer: both stay.
  *
  * Nothing here waits on the network. A built-in card is held back from its first frame
  * (a CSS animation, so even a dead script lets it through) for at most `GRACE_MS` while
