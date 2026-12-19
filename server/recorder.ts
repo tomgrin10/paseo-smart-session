@@ -18,7 +18,9 @@ import { scanSpend } from "./backfill.ts";
 import { listReports } from "./builtin-usage.ts";
 
 import { forgetAccountUse, logAccountUse } from "./account-log.ts";
-import { readAgents, readProviderUsage, withDaemon } from "./daemon.ts";
+import { readAgents, readProviderUsage, withDaemon, type AgentRow } from "./daemon.ts";
+import { forgetWindowUsage, updateWindowUsage } from "./window-usage.ts";
+import { placementKey } from "../shared/account-log.ts";
 import { queueLastResort } from "./last-resort.ts";
 import { heldAgents } from "./idle-compact.ts";
 import { readSettings } from "./settings.ts";
@@ -216,6 +218,21 @@ async function pollAccounts(snapshot: ZeroSubSnapshot | null): Promise<void> {
 /** The CLI login's email hash, to find its report among every login's. */
 const cliLoginHash = () => cliHashOf(cliAccountId);
 
+/**
+ * What the main account's open 5-hour window has cost at API prices (`window-usage.json`), from
+ * this minute's listing and the newest reading: no read or call of its own.
+ */
+async function noteWindowUsage(snapshot: ZeroSubSnapshot | null, agents: readonly AgentRow[]): Promise<void> {
+  const account = snapshot === null ? "claude-cli" : cliAccountId;
+  if (account === null) return; // ZeroSub without a main Claude account: no window to count against.
+  const five = (await newestUsage())?.windows.five_hour;
+  await updateWindowUsage({
+    account,
+    reading: five === undefined ? null : { pct: five.pct, resetsAt: five.resetsAt },
+    agents: agents.map((agent) => ({ id: agent.id, costUsd: agent.costUsd, account: placementKey(snapshot, agent), createdAt: agent.createdAt ?? null })),
+  });
+}
+
 async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
   await withDaemon(async (client) => {
     const at = new Date().toISOString();
@@ -234,6 +251,7 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
     await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
     const moves = await logAccountUse(snapshot, agents).catch((error) => { console.error("[smart-session] could not log account use", String(error)); return []; });
+    await noteWindowUsage(snapshot, agents).catch((error) => console.error("[smart-session] could not update the window's cost", String(error)));
     // A background job that ended unheard, or work a move cut off, wakes its agent once, from this same listing
     // (`server/silent-jobs.ts`).
     await silentJobs.observe(agents, {
@@ -312,6 +330,7 @@ function startRecorder(): void {
     clearCaches();
     forgetAccounts();
     forgetAccountUse();
+    forgetWindowUsage();
     cliAccountId = null;
   });
 }
