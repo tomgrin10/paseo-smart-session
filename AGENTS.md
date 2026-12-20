@@ -763,6 +763,14 @@
   (2026-12-16): ZeroSub's own mover, and moves landing later than five minutes after the ask, ended mid-task holds as
   `closed` and the agents sat idle until someone noticed. Tests: "a-guard-hold-always-hands-back" in
   `guard-zerosub-limits.test.ts`.
+- **Invariant (`closed-hold-reopens-with-room`): a held session Paseo closed continues as soon as any account has
+  room.** A hold kept through a restart or the idle collector (`closedOnRestart`) has no live session for ZeroSub to
+  move, and ZeroSub keeps no session record for it, so the guard read it as on Main and waited for that account's
+  reset. Now another account with room (`roomSince` "elsewhere", fresh reading) makes it `ready`: its one continuation
+  reopens it and ZeroSub opens a resumed Claude session on an account with room. Never for an idle or frozen hold, a
+  ZeroSub pin, automatic switching off, or a hold a person stopped. Root cause (2026-12-16 to 12-20): a subagent closed
+  by a restart sat held 3.5 days as "reset due" while two accounts had room. Tests: "closed-hold-reopens-with-room" in
+  `guard-zerosub-limits.test.ts`.
 - **Invariant (`hold-says-why`): a hold says what holds it and until when, never a silent idle.** `heldLine`
   (`shared/guard/presentation.ts`): "Held until <time>, account at its weekly limit", then "its background jobs keep
   running" and "another account has room: Move now moves it there", on the page row, the workspace row badge's full
