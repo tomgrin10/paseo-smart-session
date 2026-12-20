@@ -745,7 +745,16 @@ export class Engine {
       const ready = (pause: Pause) => resetReady(pause, usageOf(pause.agentId, pause.provider), policy, this.now()) ||
         (!!accounts && accounts.roomSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!) === "own") ||
         // ZeroSub reopened it on an account with room since the pause: it was moved there.
-        (!!accounts && accounts.movedSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!));
+        (!!accounts && accounts.movedSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!)) ||
+        reopensWithRoom(pause);
+      // Invariant (`closed-hold-reopens-with-room`): a held session Paseo closed (a restart, the idle collector)
+      // has no live session for ZeroSub to move, and ZeroSub has no record of it, so it reads as on Main. Its
+      // continuation reopens it, and ZeroSub opens a resumed Claude session on an account with room (`chooseAccount`
+      // swaps an exhausted one). So another account with room ends the hold as its own reset would. Root cause
+      // (2026-12-16 to 12-20): a subagent closed by a restart sat held 3.5 days, "reset due", while two accounts had room.
+      const reopensWithRoom = (pause: Pause) => !!accounts && !!pause.closedOnRestart && !pause.idle && !pause.suspension &&
+        !pause.stoppedByUser && zerosubCanMove(pause.provider) && this.statuses.get(pause.agentId) === "closed" &&
+        !accounts.pinned(pause.agentId) && accounts.roomSince(pause.agentId, pause.provider, timestamp(pause.pausedAt)!) === "elsewhere";
       // Switch first, hold as the fallback: while ZeroSub can move a Claude session to an
       // account with room, it gets a short grace to do so before the session is held.
       this.zerosubMoves.begin();

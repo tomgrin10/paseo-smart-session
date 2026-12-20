@@ -1,0 +1,1 @@
+- A held session that Paseo closed during a restart now continues as soon as another account has room, instead of waiting for its own account's limit to reset.

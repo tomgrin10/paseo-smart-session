@@ -1617,3 +1617,46 @@ test("a-guard-hold-always-hands-back: with handBackAfterMove off, a reopened ses
   await f.engine.tick();
   assert.equal(f.continuations().length, 0);
 });
+
+// --------------------------------------------------------------------------- closed-hold-reopens-with-room
+
+/** A running session held with every account full, then closed by Paseo's idle collector an hour in. */
+async function closedHold(t: Parameters<typeof fixture>[0]) {
+  const f = await fixture(t);
+  f.zs.sessions.x = "claude-a";
+  bothFull(f.zs);
+  await f.engine.tick();
+  assert.equal((await f.pauses())[0]!.phase, "waiting");
+  f.agent.status = "closed"; f.agent.activeTurn = null; f.agent.updatedAt = iso(T0);
+  delete f.zs.sessions.x; // ZeroSub keeps no session record for a closed agent: it reads as on Main.
+  f.at(T0 + 61 * MIN);
+  await f.engine.tick();
+  const kept = (await f.pauses())[0]!;
+  assert.deepEqual([kept.phase, kept.closedOnRestart], ["waiting", true]);
+  return f;
+}
+
+test("closed-hold-reopens-with-room invariant: a closed hold continues once another account has room, long before its own reset", async t => {
+  const f = await closedHold(t);
+  f.at(T0 + 90 * MIN);
+  f.zs.read("claude-b", { at: f.now, fiveHour: 10, fiveResets: T0 + 6 * HOUR });
+  await f.engine.tick();
+  await f.engine.tick();
+  const [pause] = await f.pauses();
+  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "reopened once; ZeroSub opens it where there is room");
+  assert.equal(pause!.phase, "resumed");
+});
+
+test("closed-hold-reopens-with-room: no account with room, a pin, or switching off keeps the closed hold", async t => {
+  for (const why of ["no room", "pinned", "autoSwitch off"] as const) {
+    const f = await closedHold(t);
+    f.at(T0 + 90 * MIN);
+    if (why !== "no room") f.zs.read("claude-b", { at: f.now, fiveHour: 10, fiveResets: T0 + 6 * HOUR });
+    if (why === "pinned") f.zs.bindings.x = { accountId: "claude-a", source: "user", at: iso(T0) };
+    if (why === "autoSwitch off") f.zs.autoSwitch = false;
+    await f.engine.tick();
+    await f.engine.tick();
+    assert.deepEqual(f.continuations(), [], why);
+    assert.equal((await f.pauses())[0]!.phase, "waiting", why);
+  }
+});
