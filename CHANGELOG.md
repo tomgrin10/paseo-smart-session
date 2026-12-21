@@ -2,6 +2,15 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.1 (2026-12-21)
+
+A fix for publishing as your main account: it no longer fills your workspace list.
+
+### Publishing as your main account
+
+- The helper that publishes runs as a subagent of the session that published, inside that session's own workspace.
+- Publishing no longer leaves a background workspace behind for every page.
+
 ## 3.10.0 (2026-12-21)
 
 Smart Session now handles compaction itself in the sessions it manages and keeps open work alive across it, and a session paused at the limit continues reliably after the hold ends.
