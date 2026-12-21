@@ -1071,7 +1071,7 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   shared one. Root cause (2026-12-21): Paseo put each helper in a new background workspace, hundreds in a month, listed
   in Paseo and in Follow-up's Home. Tests: `helper-leaves-nothing-behind.test.ts`.
 - `server/publish-as.ts` runs the helper: create (background, Haiku, chosen id, label `smart-session.helper=publish-as`,
-  env `SMART_SESSION_PUBLISH_HELPER=1`, in the shared stage workspace as the caller's subagent), pin with ZeroSub's `zerosub.agents.account`, reopen with our own
+  env `SMART_SESSION_PUBLISH_HELPER=1`, in the caller's own workspace as its subagent), pin with ZeroSub's `zerosub.agents.account`, reopen with our own
   `refreshAgent` (ZeroSub's CLI reload doesn't find a new background agent), confirm ZeroSub's session record says the
   target, then prompt, wait (capped), and archive in a `finally`. One at a time; each run is logged. Never prompt a
   helper that isn't confirmed on the target, and never read a credential file.
