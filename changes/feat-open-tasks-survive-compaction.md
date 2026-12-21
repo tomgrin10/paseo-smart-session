@@ -1,2 +1,0 @@
-- After a compaction, an agent's first turn now lists the open Follow-up tasks it owns, so work recorded there outlives the summary. Needs Follow-up; settings.json `compactionTasks: false` turns it off.
-- When an agent asks for a compaction, the reply names your requests that have no Follow-up task yet, so it records them first. The compaction still goes ahead.

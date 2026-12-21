@@ -1,3 +1,0 @@
-- Session Guard never freezes a session's background jobs: a session at the limit that is waiting on background work is held for its next turn only, its jobs keep running, and it moves to an account with room once they end.
-- A held session says what holds it and until when, such as "Held until Fri 3:00 AM, account at its weekly limit", and offers Move now whenever another account has room.
-- Move now says what actually happened: moved, moving, not moved and why (including when it unfroze the session), or how the hold already ended.
