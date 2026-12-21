@@ -50,6 +50,10 @@ export interface DaemonClient {
   /** The helper's turn, read back from its tool calls (`turnItems` in `server/publish-as.ts`). */
   fetchAgentTimeline(agentId: string, options?: { direction?: "tail" | "before" | "after"; limit?: number; projection?: "projected" | "canonical" }): Promise<unknown>;
   archiveAgent(agentId: string): Promise<unknown>;
+  /** The agent's snapshot, for the workspace Paseo placed a publish-as helper in. */
+  fetchAgent?(agentId: string): Promise<unknown>;
+  /** Archives a workspace and its agents; a local directory stays. Absent from older clients. */
+  archiveWorkspace?(workspaceId: string): Promise<unknown>;
 }
 
 interface DaemonClientModule {

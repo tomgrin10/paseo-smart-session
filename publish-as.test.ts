@@ -216,7 +216,7 @@ function fakeOps(options: { onTarget?: "at-once" | "after-reload" | "never" | "m
   let reloaded = false;
   const fail = (step: keyof HelperOps) => { if (options.failOn === step) throw new Error(`${step} failed`); };
   const ops: HelperOps = {
-    async create(id) { calls.push(`create:${id}`); fail("create"); },
+    async create(id) { calls.push(`create:${id}`); fail("create"); return `wks-${id}`; },
     async pin(_id, account, allowLimited) { calls.push(`pin:${account}${allowLimited ? "+limited" : ""}`); fail("pin"); },
     async reload() { calls.push("reload"); reloaded = true; fail("reload"); },
     async sessionAccount() {
@@ -228,6 +228,7 @@ function fakeOps(options: { onTarget?: "at-once" | "after-reload" | "never" | "m
     async wait() { calls.push("wait"); fail("wait"); return { status: options.status ?? "idle", error: null, lastMessage: options.reply === undefined ? `{"url": "${URL}", "error": null}` : options.reply }; },
     async turn() { return []; },
     async archive(id) { calls.push(`archive:${id}`); },
+    async archiveWorkspace(id) { calls.push(`archive-workspace:${id}`); },
   };
   return { ops, calls };
 }
@@ -239,7 +240,7 @@ test("helper: pinned, reopened, confirmed on the target, then prompted, then arc
   assert.equal(result.ok, true);
   assert.equal(result.url, URL);
   assert.equal(result.ownerAccountId, "claude-main");
-  assert.deepEqual(calls, ["create:h1", "pin:claude-main", "reload", "send", "wait", "archive:h1"]);
+  assert.deepEqual(calls, ["create:h1", "pin:claude-main", "reload", "send", "wait", "archive:h1", "archive-workspace:wks-h1"]);
 });
 
 test("helper: never prompted while it runs on another account, and still archived", async () => {
@@ -247,7 +248,7 @@ test("helper: never prompted while it runs on another account, and still archive
   const result = await runHelper(ops, job(), { newId: () => "h2" });
   assert.equal(result.outcome, "wrong-account");
   assert.ok(!calls.includes("send"), "the prompt must not reach a helper on the wrong account");
-  assert.equal(calls.at(-1), "archive:h2");
+  assert.deepEqual(calls.slice(-2), ["archive:h2", "archive-workspace:wks-h2"]);
 });
 
 test("helper: on Extra usage the pin allows the limited owner; without it, it doesn't", async () => {
@@ -271,7 +272,7 @@ test("helper: a pin ZeroSub refuses at the quota maximum says why in our words, 
   assert.match(result.error!, /quota maximum set in ZeroSub's Accounts.*Extra usage doesn't lift that ceiling/);
   assert.doesNotMatch(result.error!, /alice@example\.com/);
   assert.ok(!calls.includes("send"));
-  assert.equal(calls.at(-1), "archive:h10");
+  assert.deepEqual(calls.slice(-2), ["archive:h10", "archive-workspace:wks-h10"]);
 });
 
 test("helper: moved off the owner during its turn is not a publish", async () => {
@@ -280,7 +281,7 @@ test("helper: moved off the owner during its turn is not a publish", async () =>
   assert.equal(result.ok, false);
   assert.equal(result.outcome, "wrong-account");
   assert.equal(result.url, null);
-  assert.equal(calls.at(-1), "archive:h9");
+  assert.deepEqual(calls.slice(-2), ["archive:h9", "archive-workspace:wks-h9"]);
 });
 
 test("helper: an old ZeroSub that ignores the limited pin says what to update", async () => {
@@ -295,12 +296,12 @@ test("helper: archived on failure and on timeout", async () => {
     const { ops, calls } = fakeOps({ failOn });
     const result = await runHelper(ops, job(), { newId: () => "h3" });
     assert.equal(result.ok, false, failOn);
-    assert.equal(calls.at(-1), "archive:h3", `archived after ${failOn} failed`);
+    assert.deepEqual(calls.slice(-2), ["archive:h3", "archive-workspace:wks-h3"], `archived after ${failOn} failed`);
   }
   const timed = fakeOps({ status: "timeout" });
   const result = await runHelper(timed.ops, job(), { newId: () => "h4" });
   assert.equal(result.outcome, "timeout");
-  assert.equal(timed.calls.at(-1), "archive:h4");
+  assert.deepEqual(timed.calls.slice(-2), ["archive:h4", "archive-workspace:wks-h4"]);
   const noUrl = fakeOps({ reply: '{"url": null, "error": "refused"}' });
   assert.equal((await runHelper(noUrl.ops, job(), { newId: () => "h5" })).error, "refused");
 });
@@ -368,7 +369,8 @@ test("seat session → hook → helper on main → deny with the url", async () 
   assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
   assert.match(out.hookSpecificOutput.permissionDecisionReason, new RegExp(`^Published as the main Claude account \\(CLI login\\): ${URL}\\. This is the finished publish, not an error; do not retry or republish\\.`));
   assert.equal(helpers.length, 1);
-  assert.equal(helpers[0]!.at(-1)?.startsWith("archive:"), true, "the helper is archived");
+  assert.equal(helpers[0]!.at(-2)?.startsWith("archive:"), true, "the helper is archived");
+  assert.equal(helpers[0]!.at(-1)?.startsWith("archive-workspace:"), true, "and so is its workspace");
   const pages = JSON.parse(readFileSync(join(home, "plugin-data", "smart-session", "publish-as", "pages.json"), "utf8"));
   assert.deepEqual(pages.map((page: OwnedPage) => [page.url, page.callerAgentId, page.filePath]), [[URL, SEAT, join(work, "page.html")]]);
   const logs = readdirSync(join(home, "plugin-data", "smart-session", "publish-as")).filter((name) => name.startsWith("runs-"));

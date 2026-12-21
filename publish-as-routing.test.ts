@@ -108,7 +108,7 @@ function helperOps(svc: Service, options: { account?: string; failAuth?: number;
     return JSON.stringify({ tool, ok: true, docs: [{ id: "row-1" }] });
   };
   const ops: HelperOps = {
-    async create(id) { calls.push(`create:${id}`); },
+    async create(id) { calls.push(`create:${id}`); return null; },
     async pin(_id, accountId, limited) { calls.push(`pin:${accountId}${limited ? "+limited" : ""}`); pinned = accountId; },
     async reload() { calls.push("reload"); },
     async sessionAccount() { return pinned; },
@@ -139,6 +139,7 @@ function helperOps(svc: Service, options: { account?: string; failAuth?: number;
     async wait() { calls.push("wait"); return { status: "idle", error: null, lastMessage: last }; },
     async turn() { return items; },
     async archive(id) { calls.push(`archive:${id}`); },
+    async archiveWorkspace(id) { calls.push(`archive-workspace:${id}`); },
   };
   return { ops, calls };
 }

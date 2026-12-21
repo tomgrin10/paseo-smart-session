@@ -95,7 +95,11 @@ export interface PublishResult {
 
 /** Everything the helper run needs from the outside world, so tests can stand in for the daemon. */
 export interface HelperOps {
-  create(agentId: string, cwd: string): Promise<void>;
+  /**
+   * Creates the helper. Paseo puts a new agent created without a workspace into a new background workspace of its
+   * own; the id returned is that workspace, so the run can archive it with the helper (null: none known).
+   */
+  create(agentId: string, cwd: string): Promise<string | null>;
   /**
    * ZeroSub's binding for the agent; ZeroSub's own reopen is not relied on. `allowLimited` keeps it
    * on a limited account (ZeroSub 1.5.1-pace.12+), for a publish on that account's Extra usage.
@@ -109,6 +113,8 @@ export interface HelperOps {
   /** The helper's last turn, from its prompt on: what each tool call got back. */
   turn(agentId: string): Promise<TurnItem[]>;
   archive(agentId: string): Promise<void>;
+  /** Archives the helper's own background workspace. Paseo keeps a local directory such as the stage folder. */
+  archiveWorkspace(workspaceId: string): Promise<void>;
 }
 
 /** One helper job. */
@@ -164,6 +170,9 @@ export async function runHelper(
 /**
  * One helper: create, pin, reopen, confirm the account, run, archive. The archive is in a
  * `finally`, so a helper never outlives its job, whether it worked, failed or timed out.
+ *
+ * Invariant (`a-helper-leaves-nothing-behind`): the background workspace Paseo made for the helper is archived with
+ * it. Archiving the agent alone left one workspace per publish in Paseo's lists, hundreds of them over a month.
  */
 async function runHelperOnce(
   ops: HelperOps,
@@ -181,8 +190,9 @@ async function runHelperOnce(
     error: null, resultText: null, tool, ...fields,
   });
   let created = false;
+  let workspaceId: string | null = null;
   try {
-    await ops.create(helperId, job.cwd);
+    workspaceId = await ops.create(helperId, job.cwd);
     created = true;
     const extraUsage = job.extraUsage === true;
     try { await ops.pin(helperId, job.target.id, extraUsage); }
@@ -273,7 +283,10 @@ async function runHelperOnce(
   } catch (error) {
     return done("failed", { error: error instanceof Error ? error.message : String(error) });
   } finally {
-    if (created) await ops.archive(helperId).catch(() => undefined);
+    if (created) {
+      await ops.archive(helperId).catch(() => undefined);
+      if (workspaceId) await ops.archiveWorkspace(workspaceId).catch(() => undefined);
+    }
   }
 }
 
@@ -460,7 +473,7 @@ export function turnItems(page: unknown): TurnItem[] {
 export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
   return {
     async create(agentId, cwd) {
-      await client.createAgent({
+      const snapshot = await client.createAgent({
         agentId, provider: "claude", model: HELPER_MODEL, modeId: "bypassPermissions", cwd,
         title: "Publish as main account (helper)", background: true,
         env: { [HELPER_ENV]: "1" },
@@ -468,6 +481,9 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
         // handed is context it pays for, on Extra usage too.
         labels: { [HELPER_LABEL.key]: HELPER_LABEL.value, "plugin-tools/enabled": "false" },
       });
+      const own = workspaceOf(snapshot);
+      if (own !== null || !client.fetchAgent) return own;
+      return workspaceOf((await client.fetchAgent(agentId).catch(() => null) as { agent?: unknown } | null)?.agent);
     },
     async pin(agentId, accountId, allowLimited) {
       // ZeroSub's own reopen fails for a new background agent; its binding is what counts here.
@@ -479,7 +495,19 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
     wait: (agentId, ms) => client.waitForFinish(agentId, ms),
     async turn(agentId) { return turnItems(await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 60, projection: "canonical" })); },
     async archive(agentId) { await client.archiveAgent(agentId); },
+    async archiveWorkspace(workspaceId) {
+      // A daemon without workspace archiving has nothing this can do; the one-time cleanup covers it after an update.
+      if (!client.archiveWorkspace) return;
+      const reply = await client.archiveWorkspace(workspaceId) as { error?: string | null } | null;
+      if (reply?.error) throw new Error(reply.error);
+    },
   };
+}
+
+/** The workspace id on an agent snapshot, or null. */
+function workspaceOf(snapshot: unknown): string | null {
+  const id = (snapshot as { workspaceId?: unknown } | null | undefined)?.workspaceId;
+  return typeof id === "string" && id !== "" ? id : null;
 }
 
 // ------------------------------------------------------------------ jobs
