@@ -1,0 +1,1 @@
+- Publishing as your main account: the helper now runs in the publishing session's own workspace, so no separate background workspace is listed for it.
