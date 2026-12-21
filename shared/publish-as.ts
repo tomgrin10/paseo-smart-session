@@ -20,6 +20,8 @@ import { accountOf, type ZeroSubAccount, type ZeroSubSnapshot } from "./guard/ze
 export const HELPER_ENV = "SMART_SESSION_PUBLISH_HELPER";
 /** The label every helper agent carries; also what a cleanup of ZeroSub's bindings can look for. */
 export const HELPER_LABEL = { key: "smart-session.helper", value: "publish-as" } as const;
+/** Paseo's label for a delegated agent's parent (`@getpaseo/protocol/agent-labels`): the helper is the caller's subagent. */
+export const PARENT_AGENT_LABEL = "paseo.parent-agent-id";
 
 /**
  * Whether a call only reads (an Artifact `read` or file/asset listing, an ArtifactData or

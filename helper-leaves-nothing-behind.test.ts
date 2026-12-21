@@ -6,6 +6,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { daemonOps, runHelper, type HelperOps } from "./server/publish-as.ts";
 import type { DaemonClient } from "./server/daemon.ts";
 import type { ZeroSubAccount } from "./shared/guard/zerosub.ts";
@@ -55,24 +58,76 @@ test("a-helper-leaves-nothing-behind: no workspace known, nothing else archived"
   assert.deepEqual(calls, ["create:helper-9", "archive:helper-9"]);
 });
 
-/** The real daemon ops over a stand-in client. */
-function client(options: { snapshotWorkspace?: string; fetched?: string; archiveReply?: unknown; noArchive?: boolean } = {}) {
+/** The real daemon ops over a stand-in client, with a data folder of its own (never the person's `~/.paseo`). */
+function client(options: { snapshotWorkspace?: string; fetched?: string; archiveReply?: unknown; noArchive?: boolean; gone?: Set<string> } = {}) {
   const sent: string[] = [];
+  const created: Record<string, unknown>[] = [];
   const fake: Partial<DaemonClient> = {
-    async createAgent() { return options.snapshotWorkspace ? { id: "helper-1", workspaceId: options.snapshotWorkspace } : { id: "helper-1" }; },
+    async createAgent(request) {
+      created.push(request as Record<string, unknown>);
+      const into = (request as { workspaceId?: string }).workspaceId;
+      if (into !== undefined && options.gone?.has(into)) throw new Error(`Workspace ${into} not found`);
+      const workspaceId = into ?? options.snapshotWorkspace;
+      return workspaceId ? { id: "helper-1", workspaceId } : { id: "helper-1" };
+    },
     async fetchAgent(id) { sent.push(`fetch:${id}`); return options.fetched ? { agent: { id, workspaceId: options.fetched } } : null; },
     async archiveAgent(id) { sent.push(`archive:${id}`); return { archivedAt: "2026-03-04T05:06:07Z" }; },
   };
   if (!options.noArchive) fake.archiveWorkspace = async (id) => { sent.push(`archive-workspace:${id}`); return options.archiveReply ?? { workspaceId: id, archivedAt: "2026-03-04T05:06:07Z", error: null }; };
-  return { ops: daemonOps(fake as DaemonClient, "zerosub"), sent };
+  return { ops: daemonOps(fake as DaemonClient, "zerosub"), sent, created };
 }
 
-test("a-helper-leaves-nothing-behind: the daemon ops read the helper's workspace from its snapshot, else from the agent", async () => {
-  assert.equal(await client({ snapshotWorkspace: "wks-aa11" }).ops.create("helper-1", "/tmp/stage-x"), "wks-aa11");
+async function ownHome(t: { after(fn: () => Promise<void>): void }) {
+  const previous = process.env.PASEO_HOME;
+  const home = await mkdtemp(join(tmpdir(), "helper-subagent-"));
+  process.env.PASEO_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+}
+
+test("helper-is-a-subagent invariant: every helper after the first runs in the one stage workspace, as the caller's subagent", async t => {
+  await ownHome(t);
+  const first = client({ snapshotWorkspace: "wks-aa11" });
+  assert.equal(await first.ops.create("helper-1", "/tmp/stage-x", "caller-1"), null, "kept for the next helper, never archived per run");
+  assert.equal(first.created[0]!.workspaceId, undefined, "the first makes the stage workspace");
+  assert.equal((first.created[0]!.labels as Record<string, string>)["paseo.parent-agent-id"], "caller-1");
+  assert.equal(first.created[0]!.callerAgentId, undefined, "never placed in the caller's workspace, whose folder can't publish the staged files");
+  for (const n of [2, 3]) {
+    const next = client({ snapshotWorkspace: `wks-new-${n}` });
+    assert.equal(await next.ops.create(`helper-${n}`, "/tmp/stage-x", `caller-${n}`), null);
+    assert.equal(next.created.length, 1);
+    assert.equal(next.created[0]!.workspaceId, "wks-aa11", `helper ${n} reuses it`);
+    assert.equal((next.created[0]!.labels as Record<string, string>)["paseo.parent-agent-id"], `caller-${n}`);
+  }
+});
+
+test("helper-is-a-subagent: a stage workspace that is gone is replaced, a helper with no caller has no parent, another folder never shares it", async t => {
+  await ownHome(t);
+  await client({ snapshotWorkspace: "wks-aa11" }).ops.create("helper-1", "/tmp/stage-x", "caller-1");
+  const after = client({ snapshotWorkspace: "wks-bb22", gone: new Set(["wks-aa11"]) });
+  assert.equal(await after.ops.create("helper-2", "/tmp/stage-x", null), null);
+  assert.deepEqual(after.created.map(c => c.workspaceId), ["wks-aa11", undefined], "tried the old one, then made a new one");
+  assert.equal((after.created[1]!.labels as Record<string, string>)["paseo.parent-agent-id"], undefined);
+  const next = client({ snapshotWorkspace: "wks-cc33" });
+  await next.ops.create("helper-3", "/tmp/stage-x", "caller-3");
+  assert.equal(next.created[0]!.workspaceId, "wks-bb22", "the replacement is the one kept now");
+  const elsewhere = client({ snapshotWorkspace: "wks-dd44" });
+  await elsewhere.ops.create("helper-4", "/tmp/stage-y", "caller-4");
+  assert.equal(elsewhere.created[0]!.workspaceId, undefined, "a different stage folder makes its own");
+});
+
+test("helper-is-a-subagent: any refusal of the shared workspace still publishes, in a new one; no workspace known means nothing to archive", async t => {
+  await ownHome(t);
   const fallback = client({ fetched: "wks-bb22" });
-  assert.equal(await fallback.ops.create("helper-1", "/tmp/stage-x"), "wks-bb22");
-  assert.deepEqual(fallback.sent, ["fetch:helper-1"]);
-  assert.equal(await client().ops.create("helper-1", "/tmp/stage-x"), null);
+  assert.equal(await fallback.ops.create("helper-1", "/tmp/stage-x"), null);
+  assert.deepEqual(fallback.sent, ["fetch:helper-1"], "the workspace read from the agent when the snapshot lacks it");
+  assert.equal(await client().ops.create("helper-2", "/tmp/stage-z"), null);
+  const tried: (string | undefined)[] = [];
+  const fake: Partial<DaemonClient> = { async createAgent(request) { const into = (request as { workspaceId?: string }).workspaceId; tried.push(into); if (into) throw new Error("daemon busy"); return { id: "h", workspaceId: "wks-x" }; } };
+  assert.equal(await daemonOps(fake as DaemonClient, "zerosub").create("helper-3", "/tmp/stage-x", "c"), null);
+  assert.deepEqual(tried, ["wks-bb22", undefined]);
 });
 
 test("a-helper-leaves-nothing-behind: the daemon ops archive the workspace and surface a refusal", async () => {
@@ -116,5 +171,16 @@ test("cleanup: picks only background stage workspaces whose agents are all gone 
   ];
   const { picked, skipped } = selectLeaked(workspaces, agents, stage, home);
   assert.deepEqual(picked.map((row: { workspaceId: string }) => row.workspaceId), ["w-gone", "w-closed", "w-tilde"]);
-  assert.deepEqual(skipped, { notStage: 2, noAgents: 1, otherAgents: 1, helperLive: 1 });
+  assert.deepEqual(skipped, { notStage: 2, noAgents: 1, otherAgents: 1, helperLive: 1, notLogged: 0, shared: 0 });
+});
+
+test("cleanup: a helper whose run isn't logged, and the stage workspace helpers share now, are never archived", async () => {
+  const { selectLeaked, stageDirOf, HELPER_LABEL } = await import("./cleanup-stage-workspaces.mjs");
+  const stage = stageDirOf("/home/someone/.paseo");
+  const helper = (id: string, workspaceId: string) => ({ id, workspaceId, status: "closed", archivedAt: "2026-02-03T04:05:06Z", labels: { [HELPER_LABEL.key]: HELPER_LABEL.value } });
+  const workspaces = ["w-logged", "w-unlogged", "w-shared"].map((workspaceId) => ({ workspaceId, background: true, cwd: stage }));
+  const agents = [helper("h-1", "w-logged"), helper("h-2", "w-unlogged"), helper("h-3", "w-shared")];
+  const { picked, skipped } = selectLeaked(workspaces, agents, stage, "/home/someone", { logged: new Set(["h-1", "h-3"]), keep: "w-shared" });
+  assert.deepEqual(picked.map((row: { workspaceId: string }) => row.workspaceId), ["w-logged"]);
+  assert.deepEqual([skipped.notLogged, skipped.shared], [1, 1]);
 });
