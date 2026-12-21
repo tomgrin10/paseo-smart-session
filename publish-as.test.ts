@@ -320,10 +320,10 @@ test("stage copies the page and its files and keeps published paths", async () =
   mkdirSync(join(work, "assets"));
   writeFileSync(join(work, "assets", "a.css"), "p{}");
   const staged = await stage({ file_path: join(work, "page.html"), files: { "assets/a.css": "assets/a.css", "b.js": { from: join(work, "assets", "a.css"), contentType: "text/javascript" }, gone: null } }, work, root, "job1");
-  assert.equal(staged.file_path, join("job1", "0", "page.html"));
-  assert.equal(readFileSync(join(root, staged.file_path as string), "utf8"), "<p>hi</p>");
+  assert.equal(staged.file_path, join(root, "job1", "0", "page.html"), "absolute: the helper runs in its caller's folder");
+  assert.equal(readFileSync(staged.file_path as string, "utf8"), "<p>hi</p>");
   const files = staged.files as Record<string, unknown>;
-  assert.equal(readFileSync(join(root, files["assets/a.css"] as string), "utf8"), "p{}");
+  assert.equal(readFileSync(files["assets/a.css"] as string, "utf8"), "p{}");
   assert.deepEqual(Object.keys(files), ["assets/a.css", "b.js", "gone"], "published paths are kept");
   assert.equal((files["b.js"] as { contentType: string }).contentType, "text/javascript");
   assert.equal(files.gone, null);

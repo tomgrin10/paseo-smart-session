@@ -1060,17 +1060,18 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   from its tool calls on the daemon timeline (`turnItems`, `readTurn`), not from its last message. Root cause
   (2026-11-17): the context hooks fired inside a helper at 97% after it read a whole page, it asked for compaction, its
   last message was prose, and a real publish was logged as "reported no url" (class 4).
-- **Invariant (`helper-is-a-subagent`): a publish adds no workspace; the helper is the caller's subagent.** Every
-  helper is created in the one background stage workspace helpers share (its id in `publish-as/stage-workspace.json`,
-  for the stage folder), carrying Paseo's `paseo.parent-agent-id` label with the caller's id. Never `callerAgentId`:
-  Paseo would place it in the caller's workspace and run it in that folder, where the Artifact tool can't publish the
-  staged files. A shared workspace the daemon refuses (gone, or anything else: the publish comes first) is replaced by the next helper's own; one
-  that can't be recorded is archived with its helper. `cleanup-stage-workspaces.mjs` archives the workspaces earlier
+- **Invariant (`helper-is-a-subagent`): a publish adds no workspace; the helper is the caller's subagent.** A helper
+  with a caller is created with `callerAgentId` (Paseo places it in the caller's workspace and folder) and Claude's
+  `additionalDirectories: [stage folder]`; staged copies are absolute paths. It carries Paseo's `paseo.parent-agent-id`
+  label with the caller's id. Only with no caller, or one the daemon refuses, does it go to the one background stage
+  workspace helpers share (its id in `publish-as/stage-workspace.json`, for the stage folder). A shared workspace the
+  daemon refuses (gone, or anything else: the publish comes first) is replaced by the next helper's own; one
+  that can't be recorded is archived with its helper. The caller's workspace is never archived. `cleanup-stage-workspaces.mjs` archives the workspaces earlier
   versions left (one per publish), only those whose helpers are all gone and logged in `runs-*.jsonl`, never the
   shared one. Root cause (2026-12-21): Paseo put each helper in a new background workspace, hundreds in a month, listed
   in Paseo and in Follow-up's Home. Tests: `helper-leaves-nothing-behind.test.ts`.
 - `server/publish-as.ts` runs the helper: create (background, Haiku, chosen id, label `smart-session.helper=publish-as`,
-  env `SMART_SESSION_PUBLISH_HELPER=1`, in the shared stage workspace as the caller's subagent), pin with ZeroSub's `zerosub.agents.account`, reopen with our own
+  env `SMART_SESSION_PUBLISH_HELPER=1`, in the caller's own workspace as its subagent), pin with ZeroSub's `zerosub.agents.account`, reopen with our own
   `refreshAgent` (ZeroSub's CLI reload doesn't find a new background agent), confirm ZeroSub's session record says the
   target, then prompt, wait (capped), and archive in a `finally`. One at a time; each run is logged. Never prompt a
   helper that isn't confirmed on the target, and never read a credential file.

@@ -41,6 +41,10 @@ export interface DaemonClient {
     background: boolean;
     /** An existing workspace to place it in (publish-as reuses one stage workspace). */
     workspaceId?: string;
+    /** The agent asking: Paseo places the new one in that agent's workspace and folder. */
+    callerAgentId?: string;
+    /** Claude's own options; publish-as adds the stage folder as an extra directory. */
+    providerOptions?: { additionalDirectories?: string[] };
     env: Record<string, string>;
     labels: Record<string, string>;
   }): Promise<unknown>;
