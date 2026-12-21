@@ -97,9 +97,10 @@ export interface PublishResult {
 /** Everything the helper run needs from the outside world, so tests can stand in for the daemon. */
 export interface HelperOps {
   /**
-   * Creates the helper as the caller's subagent (`parentAgentId`, Paseo's parent label) in the one background
-   * workspace every helper shares (`helper-is-a-subagent`). Returns a workspace the run must archive with the helper:
-   * only one made for this helper that couldn't be kept for the next (null: nothing to archive).
+   * Creates the helper as the caller's subagent in the caller's own workspace (`helper-is-a-subagent`), with the stage
+   * folder `cwd` as an extra directory. With no caller, or one Paseo no longer has, it goes to the one background stage
+   * workspace every such helper shares. Returns a workspace the run must archive with the helper: only one made for
+   * this helper that couldn't be kept for the next (null: nothing to archive; never the caller's).
    */
   create(agentId: string, cwd: string, parentAgentId?: string | null): Promise<string | null>;
   /**
@@ -175,8 +176,9 @@ export async function runHelper(
  * One helper: create, pin, reopen, confirm the account, run, archive. The archive is in a
  * `finally`, so a helper never outlives its job, whether it worked, failed or timed out.
  *
- * Invariant (`a-helper-leaves-nothing-behind`): a publish adds no workspace. Every helper runs in the one shared stage
- * workspace (`helper-is-a-subagent`), and one made for a helper that couldn't be kept is archived with it. Archiving the
+ * Invariant (`a-helper-leaves-nothing-behind`): a publish adds no workspace. Every helper runs in its caller's
+ * workspace, or else in the one shared stage workspace (`helper-is-a-subagent`), and one made for a helper that
+ * couldn't be kept is archived with it. Archiving the
  * agent alone left one workspace per publish in Paseo's lists, hundreds of them over a month.
  */
 async function runHelperOnce(
@@ -308,10 +310,11 @@ export async function stage(input: ArtifactInput, callerCwd: string, stageRoot: 
   let count = 0;
   const copy = async (source: string, from = base): Promise<string> => {
     const absolute = isAbsolute(source) ? source : resolve(from, source);
-    const relative = join(jobId, String(count++), basename(absolute));
+    const target = join(stageRoot, jobId, String(count++), basename(absolute));
     await mkdir(join(stageRoot, jobId, String(count - 1)), { recursive: true });
-    await copyFile(absolute, join(stageRoot, relative));
-    return relative;
+    await copyFile(absolute, target);
+    // Absolute: the helper usually runs in its caller's folder, with the stage folder as an extra directory.
+    return target;
   };
   const next: ArtifactInput = { ...input };
   delete next.root;
@@ -483,13 +486,20 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
         title: "Publish as main account (helper)", background: true,
         env: { [HELPER_ENV]: "1" },
         // No plugin tools: the helper only needs Claude's own Artifact tools, and every tool it is
-        // handed is context it pays for, on Extra usage too. The parent label makes it the caller's subagent;
-        // `callerAgentId` would also place it in the caller's workspace, whose folder can't publish the staged files.
+        // handed is context it pays for, on Extra usage too. The parent label makes it the caller's subagent.
         labels: {
           [HELPER_LABEL.key]: HELPER_LABEL.value, "plugin-tools/enabled": "false",
           ...(parentAgentId ? { [PARENT_AGENT_LABEL]: parentAgentId } : {}),
         },
       };
+      if (parentAgentId) {
+        // The caller's own workspace. Paseo starts it in that workspace's folder, so the stage folder is added as an
+        // extra directory for the staged copies. Refused (the caller is gone, or anything else): the shared one below.
+        try {
+          await client.createAgent({ ...request, callerAgentId: parentAgentId, providerOptions: { additionalDirectories: [cwd] } });
+          return null;
+        } catch { /* Below. */ }
+      }
       const shared = await readStageWorkspace(cwd);
       if (shared) {
         // Refused (archived or removed by a cleanup or a person, or anything else): the publish matters more than
