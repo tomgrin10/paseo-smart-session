@@ -1,1 +1,0 @@
-- A background job that ends without its result reaching the agent (timed out, killed, or lost in a restart or account move) now wakes the agent once with a short note, instead of leaving it waiting.

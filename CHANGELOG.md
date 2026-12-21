@@ -2,6 +2,42 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.0 (2026-12-21)
+
+Smart Session now handles compaction itself in the sessions it manages and keeps open work alive across it, and a session paused at the limit continues reliably after the hold ends.
+
+### Smart Session owns compaction
+
+- Smart Compact replaces Claude Code's own auto-compact in the sessions it manages: an enrolled Claude session is compacted only when it asks, or by Smart Session.
+- A session that keeps going past the last-resort line (93% of a small window, 55% of a large one) is compacted when its turn ends, with its task state attached, even if the agent put it off.
+- A compaction queued before a restart is no longer dropped: it goes out when the session comes back.
+
+### Open work survives a compaction
+
+- With Follow-up, an agent's first turn after a compaction lists the open Follow-up tasks it owns. Set `compactionTasks: false` in settings.json to turn it off.
+- When an agent asks for a compaction, the reply names your requests that have no Follow-up task yet, so it records them first.
+- Before a session compacts again, its agent is shown the pending items from its last summary that nothing records yet, once each.
+
+### Pause at the limit continues reliably
+
+- A turn the guard stopped is always continued when the hold ends, and messages that arrived during the hold are counted in the continue message so the agent reads them.
+- Background jobs are never frozen: a session waiting on background work is held for its next turn only, and moves to an account with room once the jobs end.
+- A held session says what holds it and until when, and offers Move now whenever another account has room. Move now says what actually happened.
+- A held session that ZeroSub moves on its own, or that Paseo closed during a restart, continues once it has room.
+- When a hold ends with a session stopped mid-task and nothing sent, Follow-up's Needs you shows it.
+
+### Fewer stuck sessions
+
+- A background job that ends without its result reaching the agent wakes the agent once with a short note.
+- When an account move cuts off a turn or background jobs, the agent gets one short note to check and continue.
+- A session that was idle while its background agents worked is continued once after the Paseo daemon restarts.
+
+### Lighter app
+
+- On Paseo 0.20 or newer, opening Paseo no longer downloads the whole agent list, and the pill's context ring updates about once a minute during a turn.
+- On Paseo 0.17.1 or newer, the sidebar row, the pill and pause cards update the moment something changes, with no polling every 5 seconds.
+- Smart Session keeps what the main account's open 5-hour window has cost, so Follow-up's usage page can show its own share.
+
 ## 3.9.6 (2026-12-15)
 
 Smart Session's icon is refreshed to match the rest of the plugin family.

@@ -1,2 +1,0 @@
-- Pause at the limit: a held session that ZeroSub moves to another account on its own now gets its continue message once it is open there, instead of staying stopped mid-task.
-- Pause at the limit: when a hold ends with a session stopped mid-task and nothing sent, Follow-up's Needs you shows it until the session runs again.

@@ -1,2 +1,0 @@
-- Pause at the limit always continues a turn it stopped once the hold ends by a reset or a move, even when Paseo reports that turn as completed. Before, such sessions could sit idle with their task half done.
-- Notifications and messages that reach a held session are no longer lost: the continuation after the hold says how many arrived, so the agent reads and acts on them.

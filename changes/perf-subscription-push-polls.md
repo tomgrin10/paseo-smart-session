@@ -1,1 +1,0 @@
-- On Paseo 0.17.1 or newer, the Smart Session sidebar row, the pill and the chat's pause cards update as soon as a setting or a pause changes, and the app no longer asks the server for them every 5 seconds.

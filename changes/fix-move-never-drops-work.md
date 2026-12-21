@@ -1,1 +1,0 @@
-- When ZeroSub moves a working session to another account and the move cuts off its turn or background jobs, the agent now gets one short note to check and continue, instead of sitting idle.
