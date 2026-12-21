@@ -6,4 +6,6 @@ export declare function selectLeaked(
   agents: readonly unknown[],
   stageDir: string,
   home?: string,
-): { picked: LeakedWorkspace[]; skipped: { notStage: number; noAgents: number; otherAgents: number; helperLive: number } };
+  options?: { logged?: ReadonlySet<string> | null; keep?: string | null },
+): { picked: LeakedWorkspace[]; skipped: { notStage: number; noAgents: number; otherAgents: number; helperLive: number; notLogged: number; shared: number } };
+export declare function loggedHelpers(paseoHome: string): Set<string>;

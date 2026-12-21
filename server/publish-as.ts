@@ -26,6 +26,7 @@ import { parseZeroSub, type ZeroSubAccount, type ZeroSubSnapshot } from "../shar
 import {
   HELPER_ENV,
   HELPER_LABEL,
+  PARENT_AGENT_LABEL,
   accessPrompt,
   accessReason,
   classify,
@@ -96,10 +97,11 @@ export interface PublishResult {
 /** Everything the helper run needs from the outside world, so tests can stand in for the daemon. */
 export interface HelperOps {
   /**
-   * Creates the helper. Paseo puts a new agent created without a workspace into a new background workspace of its
-   * own; the id returned is that workspace, so the run can archive it with the helper (null: none known).
+   * Creates the helper as the caller's subagent (`parentAgentId`, Paseo's parent label) in the one background
+   * workspace every helper shares (`helper-is-a-subagent`). Returns a workspace the run must archive with the helper:
+   * only one made for this helper that couldn't be kept for the next (null: nothing to archive).
    */
-  create(agentId: string, cwd: string): Promise<string | null>;
+  create(agentId: string, cwd: string, parentAgentId?: string | null): Promise<string | null>;
   /**
    * ZeroSub's binding for the agent; ZeroSub's own reopen is not relied on. `allowLimited` keeps it
    * on a limited account (ZeroSub 1.5.1-pace.12+), for a publish on that account's Extra usage.
@@ -122,6 +124,8 @@ export interface HelperJob {
   readonly target: ZeroSubAccount;
   readonly input: ArtifactInput;
   readonly cwd: string;
+  /** The agent that asked for the publish: the helper runs as its subagent. */
+  readonly parentAgentId?: string | null;
   readonly extraUsage?: boolean;
   /** `publish` (the default) or `access`: run a call on an existing page as given. */
   readonly mode?: "publish" | "access";
@@ -171,8 +175,9 @@ export async function runHelper(
  * One helper: create, pin, reopen, confirm the account, run, archive. The archive is in a
  * `finally`, so a helper never outlives its job, whether it worked, failed or timed out.
  *
- * Invariant (`a-helper-leaves-nothing-behind`): the background workspace Paseo made for the helper is archived with
- * it. Archiving the agent alone left one workspace per publish in Paseo's lists, hundreds of them over a month.
+ * Invariant (`a-helper-leaves-nothing-behind`): a publish adds no workspace. Every helper runs in the one shared stage
+ * workspace (`helper-is-a-subagent`), and one made for a helper that couldn't be kept is archived with it. Archiving the
+ * agent alone left one workspace per publish in Paseo's lists, hundreds of them over a month.
  */
 async function runHelperOnce(
   ops: HelperOps,
@@ -192,7 +197,7 @@ async function runHelperOnce(
   let created = false;
   let workspaceId: string | null = null;
   try {
-    workspaceId = await ops.create(helperId, job.cwd);
+    workspaceId = await ops.create(helperId, job.cwd, job.parentAgentId ?? null);
     created = true;
     const extraUsage = job.extraUsage === true;
     try { await ops.pin(helperId, job.target.id, extraUsage); }
@@ -472,18 +477,31 @@ export function turnItems(page: unknown): TurnItem[] {
 
 export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
   return {
-    async create(agentId, cwd) {
-      const snapshot = await client.createAgent({
-        agentId, provider: "claude", model: HELPER_MODEL, modeId: "bypassPermissions", cwd,
+    async create(agentId, cwd, parentAgentId) {
+      const request = {
+        agentId, provider: "claude" as const, model: HELPER_MODEL, modeId: "bypassPermissions", cwd,
         title: "Publish as main account (helper)", background: true,
         env: { [HELPER_ENV]: "1" },
         // No plugin tools: the helper only needs Claude's own Artifact tools, and every tool it is
-        // handed is context it pays for, on Extra usage too.
-        labels: { [HELPER_LABEL.key]: HELPER_LABEL.value, "plugin-tools/enabled": "false" },
-      });
-      const own = workspaceOf(snapshot);
-      if (own !== null || !client.fetchAgent) return own;
-      return workspaceOf((await client.fetchAgent(agentId).catch(() => null) as { agent?: unknown } | null)?.agent);
+        // handed is context it pays for, on Extra usage too. The parent label makes it the caller's subagent;
+        // `callerAgentId` would also place it in the caller's workspace, whose folder can't publish the staged files.
+        labels: {
+          [HELPER_LABEL.key]: HELPER_LABEL.value, "plugin-tools/enabled": "false",
+          ...(parentAgentId ? { [PARENT_AGENT_LABEL]: parentAgentId } : {}),
+        },
+      };
+      const shared = await readStageWorkspace(cwd);
+      if (shared) {
+        // Refused (archived or removed by a cleanup or a person, or anything else): the publish matters more than
+        // the tidy list, so make a new one below, which the next helper shares.
+        try { await client.createAgent({ ...request, workspaceId: shared }); return null; }
+        catch { /* Below. */ }
+      }
+      const snapshot = await client.createAgent(request);
+      const own = workspaceOf(snapshot) ?? (client.fetchAgent ? workspaceOf((await client.fetchAgent(agentId).catch(() => null) as { agent?: unknown } | null)?.agent) : null);
+      if (own === null) return null;
+      // Kept for the next helper; one that can't be recorded is archived with this helper instead.
+      return (await writeStageWorkspace(cwd, own).then(() => true, () => false)) ? null : own;
     },
     async pin(agentId, accountId, allowLimited) {
       // ZeroSub's own reopen fails for a new background agent; its binding is what counts here.
@@ -502,6 +520,24 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
       if (reply?.error) throw new Error(reply.error);
     },
   };
+}
+
+/** Where the shared stage workspace's id is kept (`helper-is-a-subagent`). */
+const stageWorkspaceFile = () => join(dir(), "stage-workspace.json");
+
+/** The shared stage workspace for helpers that run in `cwd`, or null when none is recorded for that folder. */
+async function readStageWorkspace(cwd: string): Promise<string | null> {
+  try {
+    const raw = JSON.parse(await readFile(stageWorkspaceFile(), "utf8")) as { workspaceId?: unknown; cwd?: unknown };
+    return typeof raw.workspaceId === "string" && raw.workspaceId !== "" && raw.cwd === cwd ? raw.workspaceId : null;
+  } catch { return null; }
+}
+
+async function writeStageWorkspace(cwd: string, workspaceId: string): Promise<void> {
+  const file = stageWorkspaceFile();
+  await mkdir(dir(), { recursive: true });
+  await writeFile(`${file}.tmp`, `${JSON.stringify({ workspaceId, cwd })}\n`);
+  await rename(`${file}.tmp`, file);
 }
 
 /** The workspace id on an agent snapshot, or null. */
@@ -584,7 +620,7 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
     try {
       const staged = await stage(plan.input, request.cwd, stageRoot, jobId);
       const go = (ops: HelperOps) => runHelper(ops, {
-        target, input: staged, cwd: stageRoot, extraUsage: plan.extraUsage, mode: plan.mode, tool: plan.tool,
+        target, input: staged, cwd: stageRoot, parentAgentId: isHelper ? null : request.callerAgentId, extraUsage: plan.extraUsage, mode: plan.mode, tool: plan.tool,
         expectedVersion: plan.expectedVersion, liveDir: join(dir(), "live"),
       }, {
         newId: () => { const id = randomUUID(); helpers.add(id); return id; },

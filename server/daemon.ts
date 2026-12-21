@@ -39,6 +39,8 @@ export interface DaemonClient {
     cwd: string;
     title: string;
     background: boolean;
+    /** An existing workspace to place it in (publish-as reuses one stage workspace). */
+    workspaceId?: string;
     env: Record<string, string>;
     labels: Record<string, string>;
   }): Promise<unknown>;

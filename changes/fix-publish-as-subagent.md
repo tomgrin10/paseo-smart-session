@@ -1,0 +1,1 @@
+- Publishing as your main account runs its helper as a subagent of the session that published, in one shared background workspace, instead of a new workspace per page.
