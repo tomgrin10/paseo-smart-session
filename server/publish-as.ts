@@ -92,6 +92,8 @@ export interface PublishResult {
   readonly resultText: string | null;
   /** The version a publish made, or for a conflict the live version the caller must merge. */
   readonly versionId?: string | null;
+  /** A routed read that returned only part of the page. */
+  readonly partial?: boolean;
   /** A copy of the live page the caller can read (a routed read, or a conflict). */
   readonly livePath?: string | null;
   /** A conflict on the very version the caller last saw: nothing to merge, just publish again. */
@@ -291,7 +293,7 @@ async function runHelperOnce(
       if (reading.error && isNoAccess(reading.output)) return done("not-owner", { error: reading.error, resultText: reading.output });
       const livePath = reading.savedPath && url ? await keepLiveCopy(reading.savedPath, job.liveDir, url, reading.liveVersion) : null;
       const output = livePath && reading.savedPath ? reading.output.split(reading.savedPath).join(livePath) : reading.output;
-      return done("done", { ok: true, url, resultText: output, versionId: reading.liveVersion, livePath });
+      return done("done", { ok: true, url, resultText: output, versionId: reading.liveVersion, livePath, ...(reading.partial ? { partial: true } : {}) });
     }
 
     let view: { path: string; lines: number | null } | undefined;
@@ -752,7 +754,8 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
       // An asset upload shows the caller nothing of the page, so what it last saw stands.
       if (result.outcome === "published") await remember({ ...row, filePath, versionId: plan.input.asset === true ? plan.expectedVersion : result.versionId ?? null, via: "helper" }).catch(() => undefined);
       else if (result.outcome === "conflict") await remember({ ...row, filePath, versionId: result.versionId ?? null, via: "read" }).catch(() => undefined);
-      else if (result.outcome === "done" && plan.tool === "Artifact" && result.versionId) await remember({ ...row, filePath: null, versionId: result.versionId, via: "read" }).catch(() => undefined);
+      // Part of a page isn't the page: what the caller last published or saw whole stands.
+      else if (result.outcome === "done" && plan.tool === "Artifact" && result.versionId && !result.partial) await remember({ ...row, filePath: null, versionId: result.versionId, via: "read" }).catch(() => undefined);
     }
     await logRun({
       caller: request.callerAgentId, via: request.via, tool: plan.tool, mode: plan.mode, helperId: result.helperId, ms: result.ms, outcome: result.outcome,

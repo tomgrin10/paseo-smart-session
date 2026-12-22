@@ -1,0 +1,1 @@
+- Updating a long page your session published no longer fails with "the page changed" after the session reads part of that page.
