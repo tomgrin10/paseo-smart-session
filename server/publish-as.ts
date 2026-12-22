@@ -285,9 +285,17 @@ async function runHelperOnce(
       // so this never waves through a change the caller didn't see.
       if (reading.readToView && reading.savedPath && job.expectedVersion !== undefined) view = { path: reading.savedPath, lines: reading.readToView.lines };
     }
-    const alt = mcpPublish(job.input, { live, title: url ? null : await newPageTitle(job.input) });
-    const ran = await step(publishPrompt(job.input, view, alt));
+    const title = url ? null : await newPageTitle(job.input);
+    const alt = mcpPublish(job.input, { live, title });
+    let ran = await step(publishPrompt(job.input, view, alt));
     if ("stop" in ran) return ran.stop;
+    if (!ran.reading.url && url && live && ran.reading.sharedNeeded && ran.reading.sharedNeeded !== live.shared) {
+      // claude-artifacts wants who the page is already shared with stated (a view on the Artifact tool may not
+      // have said). Stating it changes nothing, so the same call goes once more with it.
+      live = { ...live, shared: ran.reading.sharedNeeded };
+      ran = await step(publishPrompt(job.input, view, mcpPublish(job.input, { live, title })));
+      if ("stop" in ran) return ran.stop;
+    }
     const { finished, reading } = ran;
     if (reading.noTool) return noTool(alt);
     if (!reading.url && url && reading.conflictLive) {

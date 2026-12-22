@@ -19,6 +19,11 @@ const URL = "https://claude.ai/artifact/AbCdEf123";
 const SLUG = "00000000-0000-4000-8000-000000000001";
 const NO_TOOL = '{"url": null, "error": "no artifact tool"}';
 
+/** How the Artifact tool's read header names who a page is shared with (the org wording is the live one). */
+const SHARED_PHRASE: Record<string, string> = { org: ", shared with your organization (viewers see updates immediately)", users: ", shared with 2 people" };
+/** publish_files' refusal when shared_live doesn't state who the page is already shared with (live wording). */
+const sharedLiveRefusal = (read: string) => `{"type":"tool_result","content":"publish_files failed (HTTP 422): nothing was published: the artifact's read value is \\"${read}\\", so the call must say shared_live \\"${read}\\"; that states who it is already shared with and changes nothing","is_error":true}`;
+
 interface Page { version: string; read: string; title: string; files: Map<string, string> }
 type Tools = "native" | "mcp" | "none";
 
@@ -37,12 +42,13 @@ function world(options: { tools?: Tools; toolsByTurn?: Tools[]; pages?: Record<s
     if (name === "get_artifact") return page ? { output: JSON.stringify({ output: { read: page.read, slug: SLUG, title: page.title, url: input.slug, version: page.version } }), failed: false } : { output: "get_artifact failed (HTTP 404): not found", failed: true };
     if (name === "read_artifact") return page ? { output: `${JSON.stringify({ read: page.read, url: input.slug, version: page.version })}<doc>${page.files.get("index.html")}</doc>`, failed: false } : { output: "read_artifact failed (HTTP 404): not found", failed: true };
     if (name === "list_files") return page ? { output: JSON.stringify({ output: { files: [...page.files.keys()].map((path) => ({ path })), version: page.version } }), failed: false } : { output: "not found", failed: true };
+    if (name === "upload_asset" && page && page.read !== "owner" && input.shared_live !== page.read) return { output: sharedLiveRefusal(page.read), failed: true };
     if (name === "upload_asset") return page ? { output: JSON.stringify({ output: { assets: [{ id: "a1", url: `${input.slug}/assets/a1.png` }] } }), failed: false } : { output: "not found", failed: true };
     if (name === "publish_files") {
       if (page) {
         if (options.changeBeforePublish) bump(page);
         if (input.base_version !== page.version) return { output: `publish_files failed (HTTP 409): ${JSON.stringify({ conflict: true, error: "Nothing was published: base_version is not the live version.", live: page.version })}`, failed: true };
-        if (page.read !== "owner" && input.shared_live !== page.read) return { output: "publish_files failed (HTTP 400): shared_live does not match", failed: true };
+        if (page.read !== "owner" && input.shared_live !== page.read) return { output: sharedLiveRefusal(page.read), failed: true };
         bump(page);
         for (const file of input.files as { as: string; path: string }[]) page.files.set(file.as, file.path);
         for (const path of (input.remove as string[] | undefined) ?? []) page.files.delete(path);
@@ -57,7 +63,7 @@ function world(options: { tools?: Tools; toolsByTurn?: Tools[]; pages?: Record<s
   };
   const native = (input: Record<string, unknown>): string => {
     const page = typeof input.url === "string" ? pages.get(input.url) : undefined;
-    if (input.action === "read") return page ? `Artifact ${input.url} (version ${page.version}). Full HTML saved to /tmp/saved.html.` : "Error: not found";
+    if (input.action === "read") return page ? `[Artifact ${SLUG} (version ${page.version}) — owned by you${SHARED_PHRASE[page.read] ?? ""}; raw HTML follows]\nFull HTML saved to /tmp/saved.html.` : "Error: not found";
     if (page) bump(page);
     const url = typeof input.url === "string" ? input.url : `https://claude.ai/artifact/New${pages.size}`;
     if (!page) pages.set(url, { version: "v1", read: "owner", title: "t", files: new Map() });
@@ -209,4 +215,41 @@ test("helper-tool-agnostic invariant: every helper prompt offers the Artifact ca
   }
   // The native path is unchanged: still Artifact, still no file Read.
   assert.deepEqual(names(w.calls), ["Artifact", "Artifact", "Artifact", "Artifact", "Artifact", "ArtifactData"]);
+});
+
+test("helper-tool-agnostic: an org-shared page read with Artifact then updated with publish_files states shared_live", async () => {
+  // Live 2026-12-22: the view ran on the Artifact tool, the publish on publish_files (the tool was gone by then),
+  // and the update was refused for want of shared_live "org", which only the claude-artifacts view had carried.
+  const w = world({ toolsByTurn: ["native", "mcp"], pages: { [URL]: { version: "v4", read: "org", title: "Shared page" } } });
+  const staged = stagedPage();
+  const result = await runHelper(w.ops, job({ file_path: staged.page, url: URL }, staged.dir, { expectedVersion: "v4" }));
+  assert.equal(result.outcome, "published", result.error ?? "");
+  assert.equal(result.url, URL);
+  assert.deepEqual(names(w.calls), ["Artifact", "mcp:publish_files"], "the read header said who it is shared with: no refused call");
+  assert.equal(w.calls[1]!.input.shared_live, "org");
+  assert.equal(w.pages.get(URL)!.read, "org", "sharing unchanged");
+});
+
+test("helper-tool-agnostic: a refusal that names the page's sharing is retried once with that shared_live", async () => {
+  // A sharing the read header words in a way this doesn't know: the refusal states it, and stating it changes nothing.
+  const w = world({ toolsByTurn: ["native", "mcp", "mcp"], pages: { [URL]: { version: "v4", read: "users", title: "Team page" } } });
+  const staged = stagedPage();
+  const original = SHARED_PHRASE.users;
+  SHARED_PHRASE.users = ", visible to a few teammates";
+  try {
+    const result = await runHelper(w.ops, job({ file_path: staged.page, url: URL }, staged.dir, { expectedVersion: "v4" }));
+    assert.equal(result.outcome, "published", result.error ?? "");
+    assert.deepEqual(names(w.calls), ["Artifact", "mcp:publish_files", "mcp:publish_files"]);
+    assert.equal(w.calls[1]!.input.shared_live, undefined);
+    assert.equal(w.calls[2]!.input.shared_live, "users");
+    assert.equal(w.pages.get(URL)!.read, "users", "sharing unchanged");
+  } finally { SHARED_PHRASE.users = original; }
+});
+
+test("helper-tool-agnostic: an asset upload to an org-shared page states shared_live", async () => {
+  const w = world({ toolsByTurn: ["native", "mcp"], pages: { [URL]: { version: "v4", read: "org", title: "Shared page" } } });
+  const staged = stagedPage();
+  const result = await runHelper(w.ops, job({ file_path: staged.css, url: URL, asset: true }, staged.dir, { expectedVersion: "v4" }));
+  assert.equal(result.outcome, "published", result.error ?? "");
+  assert.equal(w.calls.at(-1)!.input.shared_live, "org");
 });

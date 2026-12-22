@@ -1,0 +1,1 @@
+- Updating a page that is shared with your organization, or with specific people, as your main account works again; the page keeps its sharing.
