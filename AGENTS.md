@@ -1041,7 +1041,9 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   the one the caller last published or read (`versionId` on its row). Otherwise the outcome is `conflict`: the live copy
   is saved under `publish-as/live/` and the caller is told to merge and publish again; its row then holds the live
   version, so the next publish goes through, and the helper's own viewed version keeps Artifact's native guard for a
-  change between the two turns. Rows without `versionId` (older ones) aren't checked. Root cause (2026-11-17): the old
+  change between the two turns. Rows without `versionId` (older ones) aren't checked. A
+  claude-artifacts read of a long page returns one part and marks its version `<id>#part`: that is never recorded
+  (`partial`), so the caller's own publish stays on record and an unseen change is still a conflict. Root cause (2026-11-17): the old
   prompt read the page in full first, which marked the newest version viewed and switched the native guard off, so two
   helpers overwrote a concurrent change within a minute (class 3).
 - **Invariant: a refusal for an unviewed live version is a conflict, and one publish after it goes through.** Since

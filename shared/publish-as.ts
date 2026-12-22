@@ -598,6 +598,8 @@ export interface TurnReading {
   readonly title: string | null;
   /** A claude-artifacts publish refused because the page changed: the live version. */
   readonly conflictLive: string | null;
+  /** A claude-artifacts read that returned only part of a long page (its version ends in `#part`; `liveVersion` is without it). */
+  readonly partial: boolean;
   /** The helper had none of the tools it was offered. */
   readonly noTool: boolean;
 }
@@ -662,6 +664,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
   let title: string | null = null;
   let conflictLive: string | null = null;
   let sharedNeeded: string | null = null;
+  let partial = false;
   const texts: string[] = [];
   for (const item of items) {
     if (item.kind === "text") { texts.push(item.text); continue; }
@@ -680,7 +683,9 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
       }
       error = null;
       if (short === "get_artifact" || short === "read_artifact") {
-        liveVersion = text(data.version);
+        const version = text(data.version);
+        partial = version?.endsWith("#part") ?? false;
+        liveVersion = version?.replace(/#part$/, "") ?? null;
         shared = text(data.read);
         title = text(data.title)?.replace(/<\/?untrusted-[\w-]+>/g, "") ?? null;
         savedPath = null;
@@ -711,6 +716,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
       if (tool === "Artifact" && action === "publish") refusal = liveRefusal(item.output);
     } else if (read !== null) {
       liveVersion = read;
+      partial = false;
       // The publish after this view may run on claude-artifacts, which must be told who the page is shared with.
       shared = sharedFromHeader(item.output);
       savedPath = item.output.match(/saved to (\/\S+?\.html)\b/)?.[1] ?? null;
@@ -733,7 +739,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
   if (!error && reply.error) error = reply.error;
   const auth = isAuthFailure(said) || isAuthFailure(error);
   const noTool = via === null && reply.error === NO_ARTIFACT_TOOL;
-  return { url, versionId, liveVersion, savedPath, readToView, refusal, output, error, auth, via, shared, title, conflictLive, sharedNeeded, noTool };
+  return { url, versionId, liveVersion, savedPath, readToView, refusal, output, error, auth, via, shared, title, conflictLive, sharedNeeded, partial, noTool };
 }
 
 /**
