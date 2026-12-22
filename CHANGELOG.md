@@ -2,6 +2,21 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.3 (2026-12-22)
+
+Publishing as your main account is locked down to the one thing it was asked to do, and updates fail less often.
+
+### A helper that can only publish
+
+- The helper that publishes as your main account can now only make the one publish or read it was started for. Anything else it tries, such as another page, another file or a command, is refused.
+
+### Fewer failed updates
+
+- Updating a long page your session published no longer fails with "the page changed" after the session reads part of that page.
+- Updating a private page no longer fails when the helper's artifact tools change between viewing the page and publishing it (a bug in 3.10.2).
+- Uploading an asset to a page that changed since your session last saw it now works; an upload doesn't overwrite the page.
+- When an upload or update is refused for another reason, such as a page that doesn't allow assets, you see that reason instead of being told the page belongs to another account.
+
 ## 3.10.2 (2026-12-22)
 
 A fix for publishing as your main account, which had stopped working for updates.

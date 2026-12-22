@@ -1,1 +1,0 @@
-- Updating a private page as your main account no longer fails when the helper's artifact tools change between viewing the page and publishing it (a bug in 3.10.2).
