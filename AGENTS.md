@@ -1077,7 +1077,10 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   claude-artifacts equivalent translated in code (`mcpView` get_artifact, `mcpPublish` publish_files or upload_asset,
   `mcpAccess` read_artifact, list_files, list_assets), named tools only, never a wildcard; with no equivalent it says to
   call nothing. `readTurn` reads either (`via`). A republish sends the version the view step saw as `base_version`
-  (plus `shared_live`, and `artifact_title` for a public page); a 409 is a `conflict`, never retried or overwritten. A
+  (plus `shared_live`, and `artifact_title` for a public page); a 409 is a `conflict`, never retried or overwritten.
+  `shared_live` comes from whichever view ran: get_artifact's `read`, or the Artifact read header (`sharedFromHeader`),
+  since the view and the publish can run on different tools. A refusal that names the sharing it wants
+  (`mcpSharedNeeded`) goes once more with it: stating it changes nothing, so sharing is never changed by a publish. A
   claude-artifacts publish may Read only the files it publishes (the tool reads what it sends). A new page's title is the
   caller's, else the page's own `<title>`. With neither tool, or a call with no equivalent (a typed page, a file copied
   from another artifact, ArtifactData or ArtifactComments), the result says so in one line. Root cause (2026-12-22): the

@@ -189,6 +189,23 @@ export function mcpConflict(output: string): string | null {
   return output.match(/\\?"live\\?"\s*:\s*\\?"([A-Za-z0-9_-]+)/)?.[1] ?? null;
 }
 
+/**
+ * The sharing a claude-artifacts call refused for want of: "the call must say shared_live \"org\"". Stating
+ * it changes nothing (it only confirms who the page is already shared with), so the call can go again with it.
+ */
+export function mcpSharedNeeded(output: string): string | null {
+  return output.match(/must say shared_live \\*"(\w+)\\*"/)?.[1] ?? null;
+}
+
+/** Who the Artifact tool's read header says a page is shared with, in claude-artifacts' words; null when it doesn't say. */
+export function sharedFromHeader(output: string): string | null {
+  const head = output.trim().split("\n")[0] ?? "";
+  if (/shared with your organi[sz]ation/i.test(head)) return "org";
+  if (/anyone with the link|shared publicly/i.test(head)) return "public";
+  if (/shared with \d+ (?:people|person)|shared with specific people/i.test(head)) return "users";
+  return null;
+}
+
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 
 /** Same page, however the url was written: no trailing slash, no query or fragment. */
@@ -576,6 +593,8 @@ export interface TurnReading {
   readonly via: "native" | "mcp" | null;
   /** A claude-artifacts view: who the page is shared with (`read`) and its title. */
   readonly shared: string | null;
+  /** A claude-artifacts call refused for want of this shared_live (who the page is already shared with). */
+  readonly sharedNeeded: string | null;
   readonly title: string | null;
   /** A claude-artifacts publish refused because the page changed: the live version. */
   readonly conflictLive: string | null;
@@ -637,6 +656,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
   let shared: string | null = null;
   let title: string | null = null;
   let conflictLive: string | null = null;
+  let sharedNeeded: string | null = null;
   const texts: string[] = [];
   for (const item of items) {
     if (item.kind === "text") { texts.push(item.text); continue; }
@@ -648,6 +668,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
       if (!data) {
         error = item.output.trim().split("\n")[0]!.slice(0, 500) || "the call returned nothing";
         conflictLive = mcpConflict(item.output);
+        sharedNeeded = mcpSharedNeeded(item.output);
         continue;
       }
       error = null;
@@ -682,6 +703,8 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
       if (tool === "Artifact" && action === "publish") refusal = liveRefusal(item.output);
     } else if (read !== null) {
       liveVersion = read;
+      // The publish after this view may run on claude-artifacts, which must be told who the page is shared with.
+      shared = sharedFromHeader(item.output);
       savedPath = item.output.match(/saved to (\/\S+?\.html)\b/)?.[1] ?? null;
       readToView = /counts as viewed only once you have Read every line/i.test(item.output)
         ? { lines: Number(item.output.match(/Read through line (\d+)/)?.[1] ?? item.output.match(/Read every line of that file \((\d+) lines/)?.[1]) || null }
@@ -700,7 +723,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
   if (!error && reply.error) error = reply.error;
   const auth = isAuthFailure(said) || isAuthFailure(error);
   const noTool = via === null && reply.error === NO_ARTIFACT_TOOL;
-  return { url, versionId, liveVersion, savedPath, readToView, refusal, output, error, auth, via, shared, title, conflictLive, noTool };
+  return { url, versionId, liveVersion, savedPath, readToView, refusal, output, error, auth, via, shared, title, conflictLive, sharedNeeded, noTool };
 }
 
 /**
