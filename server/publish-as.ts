@@ -27,9 +27,14 @@ import {
   HELPER_ENV,
   HELPER_LABEL,
   PARENT_AGENT_LABEL,
+  GATE_DENIED,
   accessPrompt,
+  deniedReason,
+  gateAnswer,
+  helperGate,
   mcpAccess,
   mcpPublish,
+  mcpView,
   titleOf,
   type McpPlan,
   accessReason,
@@ -46,8 +51,10 @@ import {
   readPrompt,
   readTurn,
   recordFrom,
+  stagedPaths,
   successReason,
   type ArtifactInput,
+  type HelperGate,
   type HookDecision,
   type OwnedPage,
   type TurnItem,
@@ -98,6 +105,12 @@ export interface PublishResult {
   readonly noFallback?: { url: string; kind: "show" | "update" };
 }
 
+/** A tool call waiting for permission. */
+export interface HelperAsk { readonly id: string; readonly name: string; readonly input: Record<string, unknown> | null }
+
+/** Refused calls in one turn before the helper is stopped rather than answered again. */
+const MAX_REFUSED = 12;
+
 /** Everything the helper run needs from the outside world, so tests can stand in for the daemon. */
 export interface HelperOps {
   /**
@@ -117,6 +130,10 @@ export interface HelperOps {
   sessionAccount(agentId: string): Promise<string | null>;
   send(agentId: string, prompt: string): Promise<void>;
   wait(agentId: string, ms: number): Promise<{ status: string; error: string | null; lastMessage: string | null }>;
+  /** The tool calls the helper is waiting for an answer to (`wait` came back `permission`). */
+  asks(agentId: string): Promise<HelperAsk[]>;
+  /** Answers one: allowed with this input in place of the helper's own, or refused. */
+  answer(agentId: string, askId: string, answer: { allow: true; input: Record<string, unknown> } | { allow: false; message: string }): Promise<void>;
   /** The helper's last turn, from its prompt on: what each tool call got back. */
   turn(agentId: string): Promise<TurnItem[]>;
   archive(agentId: string): Promise<void>;
@@ -225,18 +242,35 @@ async function runHelperOnce(
     }
     /** One prompt, one turn, read back from its tool calls. Null when the turn ran out of time or moved. */
     type Finished = Awaited<ReturnType<HelperOps["wait"]>>;
-    const step = async (prompt: string): Promise<{ stop: PublishResult } | { finished: Finished; reading: ReturnType<typeof readTurn> }> => {
+    const step = async (prompt: string, gate: HelperGate): Promise<{ stop: PublishResult } | { finished: Finished; reading: ReturnType<typeof readTurn> }> => {
       await ops.send(helperId, prompt);
-      const finished = await ops.wait(helperId, turnMs);
+      const until = Date.now() + turnMs;
+      const refused: string[] = [];
+      let called = false;
+      let finished = await ops.wait(helperId, turnMs);
+      // `helper-limits`: every tool call the helper makes waits here for an answer.
+      while (finished.status === "permission" && refused.length < MAX_REFUSED && Date.now() < until) {
+        for (const ask of await ops.asks(helperId)) {
+          const answer = gateAnswer(gate, called, ask);
+          if (answer?.call) called = true;
+          if (!answer) refused.push(ask.name);
+          await ops.answer(helperId, ask.id, answer ? { allow: true, input: answer.input } : { allow: false, message: GATE_DENIED });
+        }
+        finished = await ops.wait(helperId, Math.max(1, until - Date.now()));
+      }
+      if (finished.status === "permission" && refused.length < MAX_REFUSED) finished = { ...finished, status: "timeout" };
       if (finished.status === "timeout") return { stop: done("timeout", { error: `the helper didn't finish within ${Math.round(turnMs / 1000)} s` }) };
       // Moved off the owner mid-turn (ZeroSub failing it over): whatever it made isn't the owner's page.
       const after = await ops.sessionAccount(helperId);
       if (after !== job.target.id) return { stop: done("wrong-account", { error: `the helper was moved to another account (${after ?? "unknown"}) during the publish, so it isn't published as the owner` }) };
-      const items = await ops.turn(helperId).catch(() => [] as TurnItem[]);
+      // Read as what ran: the timeline keeps the input the helper wrote, the job's own is what was sent.
+      const items = (await ops.turn(helperId).catch(() => [] as TurnItem[]))
+        .map((item) => (item.kind === "tool" ? { ...item, input: gate.calls.find((call) => call.tool === item.name)?.input ?? item.input } : item));
       const reading = readTurn(items, tool, finished.lastMessage);
       if (reading.auth || (finished.error && readTurn([], tool, finished.error).auth)) {
         return { stop: done("auth", { error: `the helper couldn't sign in to ${owner} (${(reading.error ?? finished.error ?? finished.lastMessage ?? "").slice(0, 200)})` }) };
       }
+      if (refused.length > 0 && !called && reading.via === null && !reading.noTool) return { stop: done("failed", { error: deniedReason(refused) }) };
       return { finished, reading };
     };
 
@@ -249,7 +283,7 @@ async function runHelperOnce(
     const url = typeof job.input.url === "string" ? job.input.url : null;
     if (job.mode === "access") {
       const alt = mcpAccess(tool, job.input);
-      const ran = await step(accessPrompt(tool, job.input, alt));
+      const ran = await step(accessPrompt(tool, job.input, alt), helperGate(tool, job.input, alt));
       if ("stop" in ran) return ran.stop;
       const { finished, reading } = ran;
       if (reading.noTool) return noTool(alt);
@@ -266,7 +300,7 @@ async function runHelperOnce(
     if (url) {
       // View the live version first: that is what lets the publish through, and the check against
       // the version the caller last saw is what keeps a concurrent change.
-      const viewed = await step(readPrompt(url));
+      const viewed = await step(readPrompt(url), helperGate("Artifact", { action: "read", url }, mcpView(url)));
       if ("stop" in viewed) return viewed.stop;
       const { reading } = viewed;
       if (reading.noTool) return noTool(null);
@@ -274,7 +308,9 @@ async function runHelperOnce(
         const error = reading.error ?? "the helper couldn't read the live page";
         return done(isNoAccess(reading.output ?? reading.error) ? "not-owner" : "failed", { error });
       }
-      if (job.expectedVersion !== undefined && reading.liveVersion !== job.expectedVersion) {
+      // An asset upload adds a file beside the page and replaces nothing, so a page that moved on doesn't stop it.
+      const replaces = job.input.asset !== true;
+      if (replaces && job.expectedVersion !== undefined && reading.liveVersion !== job.expectedVersion) {
         const livePath = await keepLiveCopy(reading.savedPath, job.liveDir, url, reading.liveVersion);
         return done("conflict", { url, versionId: reading.liveVersion, livePath, error: "the page changed since this session last saw it" });
       }
@@ -283,17 +319,18 @@ async function runHelperOnce(
       // Since 2026-11-24 a read alone doesn't count as viewing a page the session didn't publish: its
       // saved file must be Read in full. Only once the live version is the one the caller last saw,
       // so this never waves through a change the caller didn't see.
-      if (reading.readToView && reading.savedPath && job.expectedVersion !== undefined) view = { path: reading.savedPath, lines: reading.readToView.lines };
+      if (replaces && reading.readToView && reading.savedPath && job.expectedVersion !== undefined) view = { path: reading.savedPath, lines: reading.readToView.lines };
     }
     const title = url ? null : await newPageTitle(job.input);
     const alt = mcpPublish(job.input, { live, title });
-    let ran = await step(publishPrompt(job.input, view, alt));
+    const publish = (plan: McpPlan) => step(publishPrompt(job.input, view, plan), helperGate("Artifact", job.input, plan, [...stagedPaths(job.input), ...(view ? [view.path] : [])]));
+    let ran = await publish(alt);
     if ("stop" in ran) return ran.stop;
     if (!ran.reading.url && url && live && ran.reading.sharedNeeded && ran.reading.sharedNeeded !== live.shared) {
       // claude-artifacts wants who the page is already shared with stated (a view on the Artifact tool may not
       // have said). Stating it changes nothing, so the same call goes once more with it.
       live = { ...live, shared: ran.reading.sharedNeeded };
-      ran = await step(publishPrompt(job.input, view, mcpPublish(job.input, { live, title })));
+      ran = await publish(mcpPublish(job.input, { live, title }));
       if ("stop" in ran) return ran.stop;
     }
     const { finished, reading } = ran;
@@ -312,11 +349,11 @@ async function runHelperOnce(
     }
     if (!reading.url) {
       if (url && isNoAccess(reading.error)) return done("not-owner", { error: reading.error });
-      return done("failed", { error: reading.error ?? finished.error ?? (finished.status === "permission" ? "the helper was asked for a permission" : "the helper reported no url") });
+      return done("failed", { error: reading.error ?? finished.error ?? "the helper reported no url" });
     }
     const typed = typeof job.input.type_url === "string";
     // An asset upload's result names the asset's own url, which the caller needs.
-    const asset = job.input.asset === true && reading.via === "mcp";
+    const asset = job.input.asset === true;
     return done("published", { ok: true, url: reading.url, versionId: reading.versionId, resultText: typed || asset ? (reading.output?.slice(0, 6000) ?? null) : null });
   } catch (error) {
     return done("failed", { error: error instanceof Error ? error.message : String(error) });
@@ -496,6 +533,12 @@ async function sessionAccountOf(agentId: string, home = paseoHome()): Promise<st
   }
 }
 
+/** A failed call's own words, out of the tool result Paseo keeps them in. */
+function errorText(error: unknown): string {
+  const content = (error as { content?: unknown }).content;
+  return typeof content === "string" ? content.replace(/<\/?tool_use_error>/g, "") : JSON.stringify(error);
+}
+
 /** The last turn of a timeline page (from its last user message on), as turn items. */
 export function turnItems(page: unknown): TurnItem[] {
   const entries = (page as { entries?: { item?: Record<string, unknown> }[] } | null)?.entries ?? [];
@@ -508,7 +551,7 @@ export function turnItems(page: unknown): TurnItem[] {
     const detail = (item.detail ?? {}) as { input?: unknown; output?: unknown };
     const output = detail.output as { output?: unknown } | string | null | undefined;
     const textOut = typeof output === "string" ? output : typeof output?.output === "string" ? output.output : output == null ? "" : JSON.stringify(output);
-    const error = typeof item.error === "string" ? item.error : item.error ? JSON.stringify(item.error) : null;
+    const error = typeof item.error === "string" ? item.error : item.error ? errorText(item.error) : null;
     out.push({
       kind: "tool", name: item.name,
       input: detail.input && typeof detail.input === "object" ? (detail.input as Record<string, unknown>) : {},
@@ -518,11 +561,18 @@ export function turnItems(page: unknown): TurnItem[] {
   return out;
 }
 
+/** Tools no helper job uses: left out of its session, so it isn't offered what would only be refused (`helper-limits`). */
+const NEVER_NEEDED = ["Bash", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "Skill", "Workflow", "mcp__paseo"];
+
 export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
   return {
     async create(agentId, cwd, parentAgentId) {
       const request = {
-        agentId, provider: "claude" as const, model: HELPER_MODEL, modeId: "bypassPermissions", cwd,
+        agentId, provider: "claude" as const, model: HELPER_MODEL, cwd,
+        // `helper-limits`: ask about every call, whatever the person's or the folder's own settings allow; the run
+        // answers. An ask rule outranks an allow rule, and `*` covers MCP servers and tools this plugin has never heard of.
+        modeId: "default",
+        providerOptions: { settings: { permissions: { ask: ["*"] } }, disallowedTools: NEVER_NEEDED },
         title: "Publish as main account (helper)", background: true,
         env: { [HELPER_ENV]: "1" },
         // No plugin tools: the helper only needs Claude's own Artifact tools, and every tool it is
@@ -536,7 +586,7 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
         // The caller's own workspace. Paseo starts it in that workspace's folder, so the stage folder is added as an
         // extra directory for the staged copies. Refused (the caller is gone, or anything else): the shared one below.
         try {
-          await client.createAgent({ ...request, callerAgentId: parentAgentId, providerOptions: { additionalDirectories: [cwd] } });
+          await client.createAgent({ ...request, callerAgentId: parentAgentId, providerOptions: { ...request.providerOptions, additionalDirectories: [cwd] } });
           return null;
         } catch { /* Below. */ }
       }
@@ -561,6 +611,13 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
     sessionAccount: (agentId) => sessionAccountOf(agentId),
     async send(agentId, prompt) { await client.sendAgentMessage(agentId, prompt); },
     wait: (agentId, ms) => client.waitForFinish(agentId, ms),
+    async asks(agentId) {
+      const agent = (await client.fetchAgent?.(agentId) as { agent?: { pendingPermissions?: { id: string; name: string; input?: unknown }[] } } | null | undefined)?.agent;
+      return (agent?.pendingPermissions ?? []).map(({ id, name, input }) => ({ id, name, input: input && typeof input === "object" ? input as Record<string, unknown> : null }));
+    },
+    async answer(agentId, askId, answer) {
+      await client.respondToPermissionAndWait(agentId, askId, answer.allow ? { behavior: "allow", updatedInput: answer.input } : { behavior: "deny", message: answer.message });
+    },
     async turn(agentId) { return turnItems(await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 60, projection: "canonical" })); },
     async archive(agentId) { await client.archiveAgent(agentId); },
     async archiveWorkspace(workspaceId) {
@@ -692,7 +749,8 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
       const row = { url: result.url, callerAgentId: request.callerAgentId, accountId: target.id, at };
       // What the caller has now seen: the version it made, the live version it was handed to merge,
       // or the version it read.
-      if (result.outcome === "published") await remember({ ...row, filePath, versionId: result.versionId ?? null, via: "helper" }).catch(() => undefined);
+      // An asset upload shows the caller nothing of the page, so what it last saw stands.
+      if (result.outcome === "published") await remember({ ...row, filePath, versionId: plan.input.asset === true ? plan.expectedVersion : result.versionId ?? null, via: "helper" }).catch(() => undefined);
       else if (result.outcome === "conflict") await remember({ ...row, filePath, versionId: result.versionId ?? null, via: "read" }).catch(() => undefined);
       else if (result.outcome === "done" && plan.tool === "Artifact" && result.versionId) await remember({ ...row, filePath: null, versionId: result.versionId, via: "read" }).catch(() => undefined);
     }

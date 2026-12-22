@@ -139,6 +139,8 @@ function helperOps(svc: Service, options: { account?: string; failAuth?: number;
     async wait() { calls.push("wait"); return { status: "idle", error: null, lastMessage: last }; },
     async turn() { return items; },
     async archive(id) { calls.push(`archive:${id}`); },
+    async asks() { return []; },
+    async answer() {},
     async archiveWorkspace(id) { calls.push(`archive-workspace:${id}`); },
   };
   return { ops, calls };
@@ -367,6 +369,21 @@ test("class 3: a page changed since the caller last saw it is not overwritten; t
 });
 
 // ------------------------------------------------------------------ class 6: "you hadn't viewed the live version"
+
+test("class 3: an asset upload goes through on a page that moved on, and leaves the version the caller last saw as it was", async () => {
+  const host = await setupHost(STATE);
+  host.svc.live.set(URL, { version: "v3", html: "<p>theirs</p>", owner: "claude-main" });
+  const env = { PASEO_AGENT_ID: SEAT };
+  writeFileSync(join(host.work, "logo.png"), "png");
+  mkdirSync(join(host.home, "plugin-data", "smart-session", "publish-as"), { recursive: true });
+  writeFileSync(join(host.home, "plugin-data", "smart-session", "publish-as", "pages.json"), JSON.stringify([page({ callerAgentId: SEAT, versionId: "v1" })]));
+  const up = await publishAsHook(pre(host.work, { asset: true, url: URL, file_path: "logo.png" }), { env, call: host.call, native: true });
+  assert.match(reason(up), /^Published as /);
+  assert.equal(host.pages().at(-1)!.versionId, "v1", "an upload shows the caller nothing of the page");
+  // So a republish over the change it never saw is still stopped.
+  const publish = await publishAsHook(pre(host.work, { url: URL, file_path: "page.html" }), { env, call: host.call, native: true });
+  assert.match(reason(publish), /^Not published: the page changed/);
+});
 
 test("class 6: the refusal text and the read-in-full rule are read from the Artifact tool's own words", () => {
   const saved = "/home/user/.claude/projects/stage/h1/tool-results/artifact-e15aa56c-1795689539-0a27.html";

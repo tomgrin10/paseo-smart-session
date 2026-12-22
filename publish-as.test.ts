@@ -229,6 +229,8 @@ function fakeOps(options: { onTarget?: "at-once" | "after-reload" | "never" | "m
     async wait() { calls.push("wait"); fail("wait"); return { status: options.status ?? "idle", error: null, lastMessage: options.reply === undefined ? `{"url": "${URL}", "error": null}` : options.reply }; },
     async turn() { return []; },
     async archive(id) { calls.push(`archive:${id}`); },
+    async asks() { return []; },
+    async answer() {},
     async archiveWorkspace(id) { calls.push(`archive-workspace:${id}`); },
   };
   return { ops, calls };

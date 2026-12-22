@@ -31,6 +31,8 @@ function host(ending: Ending, workspace: string | null = "wks-0f0f") {
     async wait() { fail("wait"); return { status: ending === "timeout" ? "timeout" : "idle", error: null, lastMessage: `{"url": "${PAGE}", "error": null}` }; },
     async turn() { fail("turn"); return []; },
     async archive(id) { calls.push(`archive:${id}`); },
+    async asks() { return []; },
+    async answer() {},
     async archiveWorkspace(id) { calls.push(`archive-workspace:${id}`); },
   };
   return { ops, calls };
@@ -98,7 +100,7 @@ test("helper-is-a-subagent invariant: a helper runs in its caller's own workspac
     assert.equal(run.created.length, 1, "no stage workspace made or tried");
     assert.equal(run.created[0]!.callerAgentId, `caller-${n}`, "Paseo places it in the caller's workspace");
     assert.equal(run.created[0]!.workspaceId, undefined);
-    assert.deepEqual(run.created[0]!.providerOptions, { additionalDirectories: ["/tmp/stage-x"] }, "the staged copies stay reachable");
+    assert.deepEqual((run.created[0]!.providerOptions as { additionalDirectories?: string[] }).additionalDirectories, ["/tmp/stage-x"], "the staged copies stay reachable");
     assert.equal((run.created[0]!.labels as Record<string, string>)["paseo.parent-agent-id"], `caller-${n}`);
   }
 });

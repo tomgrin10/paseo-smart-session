@@ -106,6 +106,8 @@ function world(options: { tools?: Tools; toolsByTurn?: Tools[]; pages?: Record<s
     async wait() { return { status: "idle", error: null, lastMessage: last }; },
     async turn() { return items; },
     async archive() {},
+    async asks() { return []; },
+    async answer() {},
     async archiveWorkspace() {},
   };
   return { ops, pages, calls, reads, prompts };

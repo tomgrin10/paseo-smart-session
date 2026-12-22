@@ -603,12 +603,17 @@ export interface TurnReading {
 }
 
 const AUTH_FAILURE = /failed to authenticate|oauth (?:session|token)[^.]*expired|could not be refreshed|invalid api key|please run \/login|not logged in/i;
-const NO_ACCESS = /no such artifact|not found|no access|no longer have write access|you (?:don't|do not) have (?:write )?access|deleted|HTTP 40[34]/i;
+const NO_ACCESS = /no such artifact|not found|no access|no longer have write access|you (?:don't|do not) have (?:write )?access|deleted|HTTP 404/i;
+/** A bare 403, or one that says it is about access. One with another reason (an undeclared capability, a file type) isn't about whose page it is. */
+const FORBIDDEN = /HTTP 403\W*$|HTTP 403[^]*(?:forbidden|permission|access|owner)/i;
+/** Refusals about the call itself, on a page the account can open. */
+const NOT_ABOUT_OWNER = /capability|not declared|file not found|no such file|asset not found/i;
 
 /** Whether a helper's text is a sign-in failure. */
 export const isAuthFailure = (value: string | null | undefined): boolean => typeof value === "string" && AUTH_FAILURE.test(value);
 /** Whether a routed call's result says the account can't see the page at all. */
-export const isNoAccess = (value: string | null | undefined): boolean => typeof value === "string" && NO_ACCESS.test(value);
+export const isNoAccess = (value: string | null | undefined): boolean => typeof value === "string"
+  && !NOT_ABOUT_OWNER.test(value) && (NO_ACCESS.test(value) || FORBIDDEN.test(value.trim()));
 
 /** A publish refused because the session hadn't viewed the live version. */
 export interface LiveRefusal {
@@ -660,6 +665,8 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
   const texts: string[] = [];
   for (const item of items) {
     if (item.kind === "text") { texts.push(item.text); continue; }
+    // Refused by the gate (`helper-limits`): it never ran, so it says nothing about the job's call.
+    if (item.failed && item.output.includes(GATE_DENIED)) continue;
     const short = item.name.startsWith(MCP_ARTIFACTS) ? item.name.slice(MCP_ARTIFACTS.length) : null;
     if (tool === "Artifact" && short !== null && MCP_NAMES.has(short)) {
       via = "mcp";
@@ -694,7 +701,8 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
     // A publish worked only when it says so, and a read only when it names the version it viewed;
     // anything else (a refusal, "no write access", an error) is the reason it didn't.
     const read = tool === "Artifact" && action === "read" ? versionIn(item.output) : null;
-    const published = tool === "Artifact" && action === "publish" && /^Published\b/.test(item.output.trim());
+    const published = tool === "Artifact" && action === "publish"
+      && (/^Published\b/.test(item.output.trim()) || (item.input.asset === true && /^(?:assets? uploaded|uploaded \d+ assets?)\b/i.test(item.output.trim())));
     const failed = item.failed || /^(?:error\b|refused\b)/i.test(item.output.trim())
       || (tool === "Artifact" && action === "read" && read === null)
       || (tool === "Artifact" && action === "publish" && !published);
@@ -711,7 +719,8 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
         : null;
       error = null;
     } else if (published) {
-      url = extractUrl(item.output);
+      // An asset upload names the asset, not the page it went to.
+      url = item.input.asset === true ? extractUrl(text(item.input.url)) : extractUrl(item.output);
       versionId = versionIn(item.output);
       refusal = null;
       error = null;
@@ -719,7 +728,8 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
   }
   const said = [...texts, lastMessage ?? ""].join("\n");
   const reply = parseHelperReply(lastMessage);
-  if (tool === "Artifact" && !url && reply.url && !error) url = reply.url;
+  // The reply counts only beside a call that ran, or when the timeline couldn't be read: a page can put words in it.
+  if (tool === "Artifact" && !url && reply.url && !error && (via !== null || items.length === 0)) url = reply.url;
   if (!error && reply.error) error = reply.error;
   const auth = isAuthFailure(said) || isAuthFailure(error);
   const noTool = via === null && reply.error === NO_ARTIFACT_TOOL;
@@ -743,6 +753,60 @@ export function recordFrom(input: ArtifactInput, response: unknown): { url: stri
   const artifactRead = object?.artifactRead && typeof object.artifactRead === "object" ? (object.artifactRead as Record<string, unknown>) : null;
   const versionId = text(object?.version) ?? text(artifactRead?.ver) ?? versionIn(raw);
   return { url: normalizeUrl(url), versionId, via: action === "read" ? "read" : "direct" };
+}
+
+// ------------------------------------------------------------------ what a helper may do
+
+/**
+ * One turn's allow list (`helper-limits`): the job's call, as each tool the prompt offers takes it, and the files it
+ * may Read. The prompt says the same, but this is what holds: the helper's session asks before every tool call, and
+ * `server/publish-as.ts` answers from here.
+ */
+export interface HelperGate {
+  readonly calls: readonly { readonly tool: string; readonly input: Record<string, unknown> }[];
+  readonly reads: readonly string[];
+}
+
+/** What a refused call gets back; also how `readTurn` tells one from a call that ran. */
+export const GATE_DENIED = "Smart Session allows this helper only the one call it was given. Skip this one and make that call.";
+
+export function helperGate(tool: string, input: Record<string, unknown>, alt: McpPlan | null, reads: readonly string[] = []): HelperGate {
+  const mcpCall = alt && !("unsupported" in alt) ? alt : null;
+  return { calls: [{ tool, input }, ...(mcpCall ? [{ tool: mcpCall.tool, input: mcpCall.input }] : [])], reads };
+}
+
+/** The staged copies a publish sends. Reading one is always allowed: a helper often looks before it publishes, and it is what goes out anyway. */
+export function stagedPaths(input: ArtifactInput): string[] {
+  const files = input.files && typeof input.files === "object" ? Object.values(input.files as Record<string, unknown>) : [];
+  return [input.file_path, ...(Array.isArray(input.file_paths) ? input.file_paths : []), ...files.map((source) => (source && typeof source === "object" ? (source as { from?: unknown }).from : source))]
+    .map(text).filter((path): path is string => path !== null);
+}
+
+/**
+ * The answer to one request, or null to refuse it. An allowed call runs with the job's own input, never the one the
+ * helper wrote, and only once a turn (`called`), so page text that steers the helper can't name another page or file.
+ */
+export function gateAnswer(gate: HelperGate, called: boolean, ask: { name: string; input: Record<string, unknown> | null }): { allow: true; call: boolean; input: Record<string, unknown> } | null {
+  const planned = gate.calls.find((call) => call.tool === ask.name);
+  if (planned) return called ? null : { allow: true, call: true, input: planned.input };
+  if (ask.name === "Read") {
+    const path = ask.input?.file_path;
+    if (typeof path !== "string" || !gate.reads.includes(path)) return null;
+    const input: Record<string, unknown> = { file_path: path };
+    for (const key of ["offset", "limit"]) if (typeof ask.input?.[key] === "number") input[key] = ask.input[key];
+    return { allow: true, call: false, input };
+  }
+  // The offered tool may be deferred: loading it is all a search is for.
+  if (ask.name === "ToolSearch") return { allow: true, call: false, input: { query: `select:${gate.calls.map((call) => call.tool).join(",")}`, max_results: 5 } };
+  return null;
+}
+
+/** Why a turn whose helper went for other tools came to nothing. */
+export function deniedReason(names: readonly string[]): string {
+  const unique = [...new Set(names)];
+  const shown = unique.length > 3 ? [...unique.slice(0, 3), `${unique.length - 3} more`] : unique;
+  const list = shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}` : shown[0];
+  return `the helper tried to use ${list}, which it isn't allowed to, and didn't make the call`;
 }
 
 const RULES = "Never Read, change or create a file, never change a parameter, never call any other tool, and never retry a refused call.";
