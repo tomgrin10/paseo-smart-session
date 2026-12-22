@@ -2,6 +2,16 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.2 (2026-12-22)
+
+A fix for publishing as your main account, which had stopped working for updates.
+
+### Publishing as your main account
+
+- Works again when that account's sessions have the claude-artifacts tools instead of the Artifact tool: new pages, updates that keep the page's link, supporting files and assets.
+- Updating a page shared with your organization, or with specific people, works, and the page keeps its sharing.
+- An update to a page that changed since your session last saw it is reported instead of overwriting it.
+
 ## 3.10.1 (2026-12-21)
 
 A fix for publishing as your main account: it no longer fills your workspace list.
