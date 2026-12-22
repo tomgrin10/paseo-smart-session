@@ -194,12 +194,15 @@ export function mcpConflict(output: string): string | null {
  * it changes nothing (it only confirms who the page is already shared with), so the call can go again with it.
  */
 export function mcpSharedNeeded(output: string): string | null {
+  if (/leave shared_live out/.test(output)) return "owner";
   return output.match(/must say shared_live \\*"(\w+)\\*"/)?.[1] ?? null;
 }
 
 /** Who the Artifact tool's read header says a page is shared with, in claude-artifacts' words; null when it doesn't say. */
 export function sharedFromHeader(output: string): string | null {
-  const head = output.trim().split("\n")[0] ?? "";
+  // Only the state itself ("owned by you, private"): what follows in brackets lists the sharing a page could be given.
+  const head = (output.trim().split("\n")[0] ?? "").match(/owned by [^,;(]+,\s*([^(;]+)/)?.[1] ?? "";
+  if (/^private\b/i.test(head)) return "owner";
   if (/shared with your organi[sz]ation/i.test(head)) return "org";
   if (/anyone with the link|shared publicly/i.test(head)) return "public";
   if (/shared with \d+ (?:people|person)|shared with specific people/i.test(head)) return "users";
