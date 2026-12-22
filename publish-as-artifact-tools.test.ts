@@ -20,9 +20,15 @@ const SLUG = "00000000-0000-4000-8000-000000000001";
 const NO_TOOL = '{"url": null, "error": "no artifact tool"}';
 
 /** How the Artifact tool's read header names who a page is shared with (the org wording is the live one). */
-const SHARED_PHRASE: Record<string, string> = { org: ", shared with your organization (viewers see updates immediately)", users: ", shared with 2 people" };
+const SHARED_PHRASE: Record<string, string> = {
+  // A private page's header goes on to list the sharing its owner could choose (live wording).
+  owner: ", private (from the page's Share menu the user's plan and organization allow: specific users, the user's organization, anyone with the link — a public link can still be unavailable for what this page uses; the menu says why)",
+  public: ", shared with anyone with the link",
+  org: ", shared with your organization (viewers see updates immediately)", users: ", shared with 2 people",
+};
 /** publish_files' refusal when shared_live doesn't state who the page is already shared with (live wording). */
 const sharedLiveRefusal = (read: string) => `{"type":"tool_result","content":"publish_files failed (HTTP 422): nothing was published: the artifact's read value is \\"${read}\\", so the call must say shared_live \\"${read}\\"; that states who it is already shared with and changes nothing","is_error":true}`;
+const sharedLiveUnwanted = '{"type":"tool_result","content":"publish_files failed (HTTP 422): nothing was published: the artifact\'s read value is \\"owner\\", so leave shared_live out","is_error":true}';
 
 interface Page { version: string; read: string; title: string; files: Map<string, string> }
 type Tools = "native" | "mcp" | "none";
@@ -48,6 +54,7 @@ function world(options: { tools?: Tools; toolsByTurn?: Tools[]; pages?: Record<s
       if (page) {
         if (options.changeBeforePublish) bump(page);
         if (input.base_version !== page.version) return { output: `publish_files failed (HTTP 409): ${JSON.stringify({ conflict: true, error: "Nothing was published: base_version is not the live version.", live: page.version })}`, failed: true };
+        if (page.read === "owner" && input.shared_live !== undefined) return { output: sharedLiveUnwanted, failed: true };
         if (page.read !== "owner" && input.shared_live !== page.read) return { output: sharedLiveRefusal(page.read), failed: true };
         bump(page);
         for (const file of input.files as { as: string; path: string }[]) page.files.set(file.as, file.path);
@@ -254,4 +261,26 @@ test("helper-tool-agnostic: an asset upload to an org-shared page states shared_
   const result = await runHelper(w.ops, job({ file_path: staged.css, url: URL, asset: true }, staged.dir, { expectedVersion: "v4" }));
   assert.equal(result.outcome, "published", result.error ?? "");
   assert.equal(w.calls.at(-1)!.input.shared_live, "org");
+});
+
+test("helper-tool-agnostic: a private page read with Artifact then updated with publish_files sends no shared_live", async () => {
+  // Live 2026-12-22: the private page's header lists "anyone with the link" among the choices, which was taken for its sharing.
+  const w = world({ toolsByTurn: ["native", "mcp"], pages: { [URL]: { version: "v4", read: "owner", title: "Mine" } } });
+  const staged = stagedPage();
+  const result = await runHelper(w.ops, job({ file_path: staged.page, url: URL }, staged.dir, { expectedVersion: "v4" }));
+  assert.equal(result.outcome, "published", result.error ?? "");
+  assert.deepEqual(names(w.calls), ["Artifact", "mcp:publish_files"]);
+  assert.equal(w.calls[1]!.input.shared_live, undefined);
+});
+
+test("helper-tool-agnostic: a refusal that says to leave shared_live out is retried once without it", async () => {
+  const w = world({ toolsByTurn: ["native", "mcp", "mcp"], pages: { [URL]: { version: "v4", read: "owner", title: "Mine" } } });
+  const staged = stagedPage();
+  const original = SHARED_PHRASE.owner;
+  SHARED_PHRASE.owner = SHARED_PHRASE.org;
+  try {
+    const result = await runHelper(w.ops, job({ file_path: staged.page, url: URL }, staged.dir, { expectedVersion: "v4" }));
+    assert.equal(result.outcome, "published", result.error ?? "");
+    assert.deepEqual(w.calls.slice(1).map((call) => call.input.shared_live), ["org", undefined]);
+  } finally { SHARED_PHRASE.owner = original; }
 });
