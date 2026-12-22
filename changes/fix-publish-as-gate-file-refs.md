@@ -1,1 +1,0 @@
-- Publishing as your main account also works when its helper has only the claude-artifacts tools; the new limits had refused every publish there.
