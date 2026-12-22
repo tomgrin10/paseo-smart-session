@@ -1,2 +1,0 @@
-- Publishing as your main account works again when that account's sessions use the claude-artifacts tools instead of the Artifact tool: new pages, updates that keep the page's link, supporting files and assets.
-- An update to a page that changed since your session last saw it is reported instead of overwriting it, with either set of tools.
