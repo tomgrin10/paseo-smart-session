@@ -1070,6 +1070,19 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   versions left (one per publish), only those whose helpers are all gone and logged in `runs-*.jsonl`, never the
   shared one. Root cause (2026-12-21): Paseo put each helper in a new background workspace, hundreds in a month, listed
   in Paseo and in Follow-up's Home. Tests: `helper-leaves-nothing-behind.test.ts`.
+- **Invariant (`helper-tool-agnostic`): a helper works with whichever artifact tools its session has, and nothing in it
+  depends on one tool name.** Claude Code turns the Artifact tools off for some logins and gives the claude-artifacts
+  MCP tools instead, and it can switch between two turns of one session. Every helper prompt (`callLines` in
+  `shared/publish-as.ts`) offers the Artifact-family call as the caller made it and, for a session without it, its
+  claude-artifacts equivalent translated in code (`mcpView` get_artifact, `mcpPublish` publish_files or upload_asset,
+  `mcpAccess` read_artifact, list_files, list_assets), named tools only, never a wildcard; with no equivalent it says to
+  call nothing. `readTurn` reads either (`via`). A republish sends the version the view step saw as `base_version`
+  (plus `shared_live`, and `artifact_title` for a public page); a 409 is a `conflict`, never retried or overwritten. A
+  claude-artifacts publish may Read only the files it publishes (the tool reads what it sends). A new page's title is the
+  caller's, else the page's own `<title>`. With neither tool, or a call with no equivalent (a typed page, a file copied
+  from another artifact, ArtifactData or ArtifactComments), the result says so in one line. Root cause (2026-12-22): the
+  main account's sessions lost Artifact, the prompt allowed no other tool, and every republish failed. Tests:
+  `publish-as-artifact-tools.test.ts`.
 - `server/publish-as.ts` runs the helper: create (background, Haiku, chosen id, label `smart-session.helper=publish-as`,
   env `SMART_SESSION_PUBLISH_HELPER=1`, in the caller's own workspace as its subagent), pin with ZeroSub's `zerosub.agents.account`, reopen with our own
   `refreshAgent` (ZeroSub's CLI reload doesn't find a new background agent), confirm ZeroSub's session record says the

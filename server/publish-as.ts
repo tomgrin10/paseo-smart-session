@@ -28,6 +28,10 @@ import {
   HELPER_LABEL,
   PARENT_AGENT_LABEL,
   accessPrompt,
+  mcpAccess,
+  mcpPublish,
+  titleOf,
+  type McpPlan,
   accessReason,
   classify,
   conflictReason,
@@ -236,11 +240,19 @@ async function runHelperOnce(
       return { finished, reading };
     };
 
+    // `helper-tool-agnostic`: the session may have the claude-artifacts tools instead of Artifact; say which is missing.
+    const noTool = (alt: McpPlan | null): PublishResult => done("failed", {
+      error: alt && "unsupported" in alt
+        ? `${owner}'s session has only the claude-artifacts tools, and this call (${alt.unsupported}) has no equivalent there yet, so nothing was sent.`
+        : `Neither Claude's Artifact tool nor the claude-artifacts tools are available in ${owner}'s session, so nothing was sent.`,
+    });
     const url = typeof job.input.url === "string" ? job.input.url : null;
     if (job.mode === "access") {
-      const ran = await step(accessPrompt(tool, job.input));
+      const alt = mcpAccess(tool, job.input);
+      const ran = await step(accessPrompt(tool, job.input, alt));
       if ("stop" in ran) return ran.stop;
       const { finished, reading } = ran;
+      if (reading.noTool) return noTool(alt);
       if (reading.output === null) return done("failed", { error: reading.error ?? finished.error ?? "the helper didn't make the call" });
       if (reading.error && isNoAccess(reading.output)) return done("not-owner", { error: reading.error, resultText: reading.output });
       const livePath = reading.savedPath && url ? await keepLiveCopy(reading.savedPath, job.liveDir, url, reading.liveVersion) : null;
@@ -250,12 +262,14 @@ async function runHelperOnce(
 
     let view: { path: string; lines: number | null } | undefined;
     let viewedVersion: string | null = null;
+    let live: { version: string | null; shared: string | null; title: string | null } | null = null;
     if (url) {
       // View the live version first: that is what lets the publish through, and the check against
       // the version the caller last saw is what keeps a concurrent change.
       const viewed = await step(readPrompt(url));
       if ("stop" in viewed) return viewed.stop;
       const { reading } = viewed;
+      if (reading.noTool) return noTool(null);
       if (reading.liveVersion === null) {
         const error = reading.error ?? "the helper couldn't read the live page";
         return done(isNoAccess(reading.output ?? reading.error) ? "not-owner" : "failed", { error });
@@ -265,14 +279,21 @@ async function runHelperOnce(
         return done("conflict", { url, versionId: reading.liveVersion, livePath, error: "the page changed since this session last saw it" });
       }
       viewedVersion = reading.liveVersion;
+      live = { version: reading.liveVersion, shared: reading.shared, title: reading.title };
       // Since 2026-11-24 a read alone doesn't count as viewing a page the session didn't publish: its
       // saved file must be Read in full. Only once the live version is the one the caller last saw,
       // so this never waves through a change the caller didn't see.
       if (reading.readToView && reading.savedPath && job.expectedVersion !== undefined) view = { path: reading.savedPath, lines: reading.readToView.lines };
     }
-    const ran = await step(publishPrompt(job.input, view));
+    const alt = mcpPublish(job.input, { live, title: url ? null : await newPageTitle(job.input) });
+    const ran = await step(publishPrompt(job.input, view, alt));
     if ("stop" in ran) return ran.stop;
     const { finished, reading } = ran;
+    if (reading.noTool) return noTool(alt);
+    if (!reading.url && url && reading.conflictLive) {
+      // claude-artifacts refused: the page changed after the view step. Reported, never overwritten.
+      return done("conflict", { url, versionId: reading.conflictLive, livePath: null, error: "the page changed since this session last saw it" });
+    }
     if (!reading.url && url && reading.refusal) {
       // The Artifact tool refused because the live version wasn't viewed: hand the caller that
       // version and its source, and record it as seen, so one publish after the merge goes through.
@@ -286,7 +307,9 @@ async function runHelperOnce(
       return done("failed", { error: reading.error ?? finished.error ?? (finished.status === "permission" ? "the helper was asked for a permission" : "the helper reported no url") });
     }
     const typed = typeof job.input.type_url === "string";
-    return done("published", { ok: true, url: reading.url, versionId: reading.versionId, resultText: typed ? (reading.output?.slice(0, 6000) ?? null) : null });
+    // An asset upload's result names the asset's own url, which the caller needs.
+    const asset = job.input.asset === true && reading.via === "mcp";
+    return done("published", { ok: true, url: reading.url, versionId: reading.versionId, resultText: typed || asset ? (reading.output?.slice(0, 6000) ?? null) : null });
   } catch (error) {
     return done("failed", { error: error instanceof Error ? error.message : String(error) });
   } finally {
@@ -295,6 +318,15 @@ async function runHelperOnce(
       if (workspaceId) await ops.archiveWorkspace(workspaceId).catch(() => undefined);
     }
   }
+}
+
+/** A new page's title for claude-artifacts, which requires one: the caller's, else the page's own <title>, else its file name. */
+async function newPageTitle(input: ArtifactInput): Promise<string | null> {
+  if (typeof input.title === "string" && input.title.trim()) return input.title.trim();
+  const page = typeof input.file_path === "string" ? input.file_path : null;
+  if (!page) return null;
+  const own = await readFile(page, "utf8").then(titleOf, () => null);
+  return own ?? basename(page).replace(/\.[^.]+$/, "");
 }
 
 // ------------------------------------------------------------------ staging

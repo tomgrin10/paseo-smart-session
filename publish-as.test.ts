@@ -205,7 +205,8 @@ test("the helper's reply is read defensively", () => {
   assert.equal(parseHelperReply(`Published at ${URL} for you`).url, URL);
   assert.deepEqual(parseHelperReply('{"url": null, "error": "refused"}'), { url: null, error: "refused", resultText: null });
   assert.equal(parseHelperReply(null).url, null);
-  assert.match(readPrompt(URL), /action "read" and url https/);
+  assert.match(readPrompt(URL), /"action": "read",\n  "url": "https/);
+  assert.match(readPrompt(URL), /call mcp__claude-artifacts__get_artifact once/);
   assert.doesNotMatch(publishPrompt({ action: "publish", file_path: "a/p.html" }), /action "read"/);
 });
 
