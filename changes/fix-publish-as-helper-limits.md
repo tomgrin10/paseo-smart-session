@@ -1,0 +1,3 @@
+- The helper that publishes as your main account can now only make the one publish or read it was started for. Anything else it tries, such as another page, another file or a command, is refused.
+- Uploading an asset to a page that changed since your session last saw it now works; an upload doesn't overwrite the page.
+- When an upload or update is refused for another reason, such as a page that doesn't allow assets, you see that reason instead of being told the page belongs to another account.

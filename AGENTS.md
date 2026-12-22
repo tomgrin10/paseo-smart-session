@@ -1086,6 +1086,24 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   from another artifact, ArtifactData or ArtifactComments), the result says so in one line. Root cause (2026-12-22): the
   main account's sessions lost Artifact, the prompt allowed no other tool, and every republish failed. Tests:
   `publish-as-artifact-tools.test.ts`.
+- **Invariant (`helper-limits`): a helper's limits hold outside the helper, never only in its prompt.** It runs in mode
+  `default` with `permissions.ask: ["*"]`, so every tool call it makes, one the person's or the folder's settings allow
+  included, waits as a permission request, and `step` in `server/publish-as.ts` answers it from the turn's `HelperGate`
+  (`gateAnswer`): the job's one call, once a turn, always with the job's own input in place of what the helper wrote; a
+  Read of a staged file, or of the live copy a republish must view; a ToolSearch rewritten to load only the offered
+  tools. Anything else is refused at once, so nothing waits for a person, and a background agent's requests notify
+  nobody. A turn that made no job call says which tools it tried (`deniedReason`); `MAX_REFUSED` ends one that keeps
+  asking. Never `bypassPermissions`, never `allowedTools` (an allowed tool skips the check of its input), in any of the
+  three placements. `NEVER_NEEDED` only keeps useless tools out of the session; the gate is what holds, so a new tool
+  needs no entry. Not covered, because no tool call is involved: the folder's CLAUDE.md, its hooks and its MCP servers
+  still load with the session, and what a page says can still reach the helper's words. So a link in its reply counts only
+  beside a call that ran, or when the timeline couldn't be read.
+  If the plugin stops mid-publish, a waiting request stays unanswered, never allowed. Root cause (2026-12-22): the
+  helper had every permission on the main account, limited by prompt text only, while it reads content other people can
+  write. Tests: `publish-as-limits.test.ts`.
+- Only an ownership signal is `not-owner` (`isNoAccess`): a 403 that names another reason (an undeclared capability) is
+  `failed` with the tool's own words. An asset upload replaces nothing, so the version check doesn't stop it, and the
+  caller's row keeps the version it last saw.
 - `server/publish-as.ts` runs the helper: create (background, Haiku, chosen id, label `smart-session.helper=publish-as`,
   env `SMART_SESSION_PUBLISH_HELPER=1`, in the caller's own workspace as its subagent), pin with ZeroSub's `zerosub.agents.account`, reopen with our own
   `refreshAgent` (ZeroSub's CLI reload doesn't find a new background agent), confirm ZeroSub's session record says the

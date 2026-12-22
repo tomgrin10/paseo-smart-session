@@ -43,8 +43,8 @@ export interface DaemonClient {
     workspaceId?: string;
     /** The agent asking: Paseo places the new one in that agent's workspace and folder. */
     callerAgentId?: string;
-    /** Claude's own options; publish-as adds the stage folder as an extra directory. */
-    providerOptions?: { additionalDirectories?: string[] };
+    /** Claude's own options; publish-as adds the stage folder as an extra directory and its permission rules. */
+    providerOptions?: { additionalDirectories?: string[]; disallowedTools?: string[]; settings?: { permissions?: { ask?: string[] } } };
     env: Record<string, string>;
     labels: Record<string, string>;
   }): Promise<unknown>;
@@ -53,6 +53,8 @@ export interface DaemonClient {
   refreshAgent(agentId: string): Promise<unknown>;
   sendAgentMessage(agentId: string, text: string): Promise<unknown>;
   waitForFinish(agentId: string, timeout?: number): Promise<{ status: string; error: string | null; lastMessage: string | null }>;
+  /** Answers a tool call an agent is waiting for permission to make, and returns once the daemon took the answer. */
+  respondToPermissionAndWait(agentId: string, requestId: string, response: { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string }): Promise<unknown>;
   /** The helper's turn, read back from its tool calls (`turnItems` in `server/publish-as.ts`). */
   fetchAgentTimeline(agentId: string, options?: { direction?: "tail" | "before" | "after"; limit?: number; projection?: "projected" | "canonical" }): Promise<unknown>;
   archiveAgent(agentId: string): Promise<unknown>;
