@@ -771,6 +771,8 @@ export function recordFrom(input: ArtifactInput, response: unknown): { url: stri
 export interface HelperGate {
   readonly calls: readonly { readonly tool: string; readonly input: Record<string, unknown> }[];
   readonly reads: readonly string[];
+  /** The sha256 of each staged file by path, to know it again in a claude-artifacts request (`fileRefs`). */
+  readonly digests?: Readonly<Record<string, string>>;
 }
 
 /** What a refused call gets back; also how `readTurn` tells one from a call that ran. */
@@ -789,12 +791,41 @@ export function stagedPaths(input: ArtifactInput): string[] {
 }
 
 /**
+ * Claude Code uploads a claude-artifacts call's files before it asks, and asks with a reference in place of each path
+ * (`artifact-file://<store>/<sha256>`); an approval that changes them is refused. So those references are kept, once
+ * each one is a file the job names with that very content, and with them the store id a new page got as its slug.
+ * Undefined when the request holds no references (the planned paths go as they are), null when any isn't the job's.
+ */
+function fileRefs(gate: HelperGate, planned: Record<string, unknown>, asked: Record<string, unknown> | null): Record<string, unknown> | null | undefined {
+  const files = asked?.files;
+  if (!Array.isArray(planned.files) || !Array.isArray(files) || !files.some((file) => file && typeof file === "object" && "uri" in file)) return undefined;
+  const mine = planned.files as Record<string, unknown>[];
+  if (files.length !== mine.length) return null;
+  const kept: Record<string, unknown>[] = [];
+  for (const [index, file] of (files as Record<string, unknown>[]).entries()) {
+    const { path, ...named } = mine[index]!;
+    const digest = typeof path === "string" ? gate.digests?.[path] : undefined;
+    const uri = typeof file?.uri === "string" ? file.uri : "";
+    if (!digest || uri.match(/^artifact-file:\/\/[\w-]+\/([0-9a-f]{64})$/)?.[1] !== digest) return null;
+    if (Object.keys(file).length !== Object.keys(named).length + 1 || Object.entries(named).some(([key, value]) => file[key] !== value)) return null;
+    kept.push(file);
+  }
+  if (planned.slug !== undefined || asked?.slug === undefined) return { ...planned, files: kept };
+  // A new page: its id is the store its files went to, never another page the helper named.
+  if (!kept.every((file) => String(file.uri).startsWith(`artifact-file://${String(asked.slug)}/`))) return null;
+  return { ...planned, files: kept, slug: asked.slug };
+}
+
+/**
  * The answer to one request, or null to refuse it. An allowed call runs with the job's own input, never the one the
  * helper wrote, and only once a turn (`called`), so page text that steers the helper can't name another page or file.
  */
 export function gateAnswer(gate: HelperGate, called: boolean, ask: { name: string; input: Record<string, unknown> | null }): { allow: true; call: boolean; input: Record<string, unknown> } | null {
   const planned = gate.calls.find((call) => call.tool === ask.name);
-  if (planned) return called ? null : { allow: true, call: true, input: planned.input };
+  if (planned) {
+    const input = called ? null : fileRefs(gate, planned.input, ask.input);
+    return input === null ? null : { allow: true, call: true, input: input ?? planned.input };
+  }
   if (ask.name === "Read") {
     const path = ask.input?.file_path;
     if (typeof path !== "string" || !gate.reads.includes(path)) return null;

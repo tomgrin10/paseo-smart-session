@@ -5,7 +5,8 @@
  * main account and its limits were prompt text, while it reads page content other people can write.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -223,4 +224,70 @@ test("helper-limits: a link the helper only claims is not a publish, and a tool'
   const early = steered([[{ name: "Bash", input: { command: "ls" } }]]);
   early.ops.turn = async () => [{ kind: "tool", name: "Artifact", input: {}, output: "not an artifact URL", failed: true }];
   assert.equal((await runHelper(early.ops, job({ file_path: PAGE, title: "T" }))).error, "not an artifact URL");
+});
+
+/** What Claude Code turns a claude-artifacts file into before it asks: a store address ending in the content's sha256. */
+const NEW_SLUG = "00000000-0000-4000-8000-0000000000aa";
+const ref = (content: string, store = NEW_SLUG) => `artifact-file://${store}/${createHash("sha256").update(content).digest("hex")}`;
+/** The claude-artifacts rule found live 2026-12-22: an approval may not change the files the request names. */
+const sameFiles = (asked: Record<string, unknown>) => (_name: string, input: Record<string, unknown>) => (JSON.stringify(input.files) === JSON.stringify(asked.files)
+  ? JSON.stringify({ read: "owner", url: URL, version: "v5" })
+  : "publish_files failed (HTTP 400): The approval changed the files to attach, which cannot be applied.");
+
+async function staged(): Promise<{ dir: string; page: string; css: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "ss-refs-"));
+  const [page, css] = [join(dir, "page.html"), join(dir, "site.css")];
+  await writeFile(page, "<p>mine</p>");
+  await writeFile(css, "p{}");
+  return { dir, page, css };
+}
+
+test("helper-limits: a claude-artifacts publish is approved with the file references Claude Code asked with", async () => {
+  const { dir, page, css } = await staged();
+  try {
+    const asked = { slug: NEW_SLUG, title: "something else", base_version: "v1", files: [{ as: "index.html", uri: ref("<p>mine</p>") }, { as: "site.css", uri: ref("p{}") }] };
+    const h = steered([[{ name: PUBLISH, input: asked }]], sameFiles(asked));
+    const result = await runHelper(h.ops, job({ file_path: page, files: { "site.css": css }, title: "Mine" }, { cwd: dir }));
+    assert.equal(result.outcome, "published", result.error ?? "");
+    assert.deepEqual(h.ran[0]!.input, { title: "Mine", files: asked.files, slug: NEW_SLUG }, "the job's own title and no base_version; the new page's store id stays with its files");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("helper-limits: a claude-artifacts publish of any other content, name or number of files is refused", async () => {
+  const { dir, page } = await staged();
+  try {
+    const good = { as: "index.html", uri: ref("<p>mine</p>") };
+    for (const files of [[{ as: "index.html", uri: ref("secret notes") }], [{ ...good, as: "other.html" }], [good, { as: "extra.txt", uri: ref("secret notes") }], [], [good, good], [{ as: "index.html", uri: "https://example.com/x" }], [{ ...good, path: "/home/user/notes.txt" }], "x"]) {
+      const h = steered([[{ name: PUBLISH, input: { slug: NEW_SLUG, files } }]], sameFiles({ files }));
+      const result = await runHelper(h.ops, job({ file_path: page, title: "Mine" }, { cwd: dir }));
+      assert.equal(result.outcome, "failed", JSON.stringify(files));
+      for (const call of h.ran) assert.deepEqual(call.input?.files, [{ as: "index.html", path: page }], "only ever the job's own file");
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("helper-limits: a new page's id must be the store its files are in, so a helper can't name another page", async () => {
+  const { dir, page } = await staged();
+  try {
+    const h = steered([[{ name: PUBLISH, input: { slug: OTHER, files: [{ as: "index.html", uri: ref("<p>mine</p>") }] } }]], () => "ran");
+    const result = await runHelper(h.ops, job({ file_path: page, title: "Mine" }, { cwd: dir }));
+    assert.equal(result.outcome, "failed");
+    assert.deepEqual(h.ran, []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("helper-limits: an update keeps the job's page whatever page the helper named, and an asset upload its references", async () => {
+  const { dir, page } = await staged();
+  try {
+    const asked = { slug: OTHER, base_version: "v1", files: [{ as: "index.html", uri: ref("<p>mine</p>") }] };
+    const h = steered([[{ name: VIEW, input: { slug: URL } }], [{ name: PUBLISH, input: asked }]], (name, input) => (name === VIEW ? mcpOutput(name, input) : sameFiles(asked)(name, input)));
+    const result = await runHelper(h.ops, job({ file_path: page, url: URL }, { cwd: dir, expectedVersion: "v4" }));
+    assert.equal(result.outcome, "published", result.error ?? "");
+    assert.deepEqual(h.ran[1]!.input, { slug: URL, base_version: "v4", files: asked.files });
+    const upload = { slug: URL, files: [{ name: "page.html", uri: ref("<p>mine</p>") }] };
+    const a = steered([[{ name: VIEW, input: { slug: URL } }], [{ name: `${MCP_ARTIFACTS}upload_asset`, input: upload }]], (name, input) => (name === VIEW ? mcpOutput(name, input) : sameFiles(upload)(name, input)));
+    const uploaded = await runHelper(a.ops, job({ file_path: page, url: URL, asset: true }, { cwd: dir }));
+    assert.equal(uploaded.outcome, "published", uploaded.error ?? "");
+    assert.deepEqual(a.ran[1]!.input, upload);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

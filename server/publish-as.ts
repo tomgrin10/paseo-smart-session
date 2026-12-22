@@ -17,7 +17,7 @@
  * One helper runs at a time. The decisions (what is taken over, which account, what the model is
  * told) are in `shared/publish-as.ts`.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -325,7 +325,8 @@ async function runHelperOnce(
     }
     const title = url ? null : await newPageTitle(job.input);
     const alt = mcpPublish(job.input, { live, title });
-    const publish = (plan: McpPlan) => step(publishPrompt(job.input, view, plan), helperGate("Artifact", job.input, plan, [...stagedPaths(job.input), ...(view ? [view.path] : [])]));
+    const digests = await digestsOf(stagedPaths(job.input));
+    const publish = (plan: McpPlan) => step(publishPrompt(job.input, view, plan), { ...helperGate("Artifact", job.input, plan, [...stagedPaths(job.input), ...(view ? [view.path] : [])]), digests });
     let ran = await publish(alt);
     if ("stop" in ran) return ran.stop;
     if (!ran.reading.url && url && live && ran.reading.sharedNeeded && ran.reading.sharedNeeded !== live.shared) {
@@ -561,6 +562,15 @@ export function turnItems(page: unknown): TurnItem[] {
     });
   }
   return out;
+}
+
+/** Each staged file's sha256; one that can't be read is left out, and no reference matches it. */
+async function digestsOf(paths: readonly string[]): Promise<Record<string, string>> {
+  const pairs = await Promise.all(paths.map(async (path) => {
+    const content = await readFile(path).catch(() => null);
+    return content === null ? null : [path, createHash("sha256").update(content).digest("hex")] as const;
+  }));
+  return Object.fromEntries(pairs.filter((pair) => pair !== null));
 }
 
 /** Tools no helper job uses: left out of its session, so it isn't offered what would only be refused (`helper-limits`). */
