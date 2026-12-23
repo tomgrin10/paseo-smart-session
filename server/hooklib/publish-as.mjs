@@ -43,6 +43,8 @@ export function mayPublish(input) {
  */
 export function mayRoute(tool, input) {
   if (input === null || typeof input !== "object") return false;
+  // A claude-artifacts call about no page (`NO_PAGE_TOOLS` in `shared/publish-as.ts`), shown as an Artifact call.
+  if (/^mcp__claude-artifacts__(guide|describe_capabilities|describe_type|list_types)$/.test(input.mcp_call?.tool_name)) return false;
   if (tool === "ArtifactData" || tool === "ArtifactComments") return filled(input.url);
   if (tool !== "Artifact") return false;
   const action = filled(input.action) ? input.action.trim() : "publish";

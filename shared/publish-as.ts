@@ -93,6 +93,135 @@ export const MCP_ARTIFACTS = "mcp__claude-artifacts__";
 export const NO_ARTIFACT_TOOL = "no artifact tool";
 const MCP_NAMES = new Set(["get_artifact", "read_artifact", "publish_files", "upload_asset", "list_files", "list_assets"]);
 
+// ------------------------------------------------------------------ a caller's own claude-artifacts call
+
+/**
+ * What a hook's event is really about (`mcp-call-rebuilt`). Claude Code shows the hooks a claude-artifacts call as the
+ * Artifact, ArtifactData or ArtifactComments call it resembles, with the call itself in `mcp_call` (first seen
+ * 2026-12-23, 2.1.354). That look-alike is for matching, never for running: a publish of one stylesheet arrives with it
+ * as `file_path` (the page), and base_version, removals and read ranges are missing. So an Artifact call is rebuilt here
+ * from the original.
+ */
+export type CallerCall =
+  /** Run or route `input`. `baseVersion`: the live version the caller says it builds on; `newPage`: it asked for a new page; `filesOnly`: the page itself isn't among its files. */
+  | { readonly kind: "call"; readonly input: ArtifactInput; readonly baseVersion?: string; readonly newPage?: boolean; readonly filesOnly?: boolean }
+  /** About no page (the guide, what types and capabilities exist): the same on every account, so it runs as it is. */
+  | { readonly kind: "no-page" }
+  /** No faithful equivalent: it runs as it is. `input` only tells whose page it is about, and is never run. */
+  | { readonly kind: "unsupported"; readonly input: ArtifactInput };
+
+/** claude-artifacts tools that touch no page. Mirrored in `server/hooklib/publish-as.mjs`. */
+export const NO_PAGE_TOOLS = ["guide", "describe_capabilities", "describe_type", "list_types"] as const;
+
+const DATA_ACTIONS = new Set(["get", "list", "query", "set", "update", "delete", "str_replace", "batch", "profiles"]);
+const COMMENT_ACTIONS = new Set(["read", "reply", "resolve", "watch"]);
+
+export function callerCall(input: ArtifactInput, tool = "Artifact"): CallerCall {
+  if (!("mcp_call" in input)) return { kind: "call", input };
+  // `unread` is Claude Code's own mark for a call it couldn't show whole.
+  const { mcp_call: raw, unread, shared_live: _shared, ...shown } = input;
+  const unsupported: CallerCall = { kind: "unsupported", input: shown };
+  const call = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const name = text(call.tool_name)?.replace(MCP_ARTIFACTS, "") ?? "";
+  if ((NO_PAGE_TOOLS as readonly string[]).includes(name)) return { kind: "no-page" };
+  const args = call.tool_input && typeof call.tool_input === "object" ? (call.tool_input as Record<string, unknown>) : null;
+  if (!args) return unsupported;
+  // A parameter this doesn't know may change what the call does, so it is never dropped in silence.
+  const only = (...known: string[]) => Object.keys(args).every((key) => known.includes(key));
+  const url = text(input.url);
+  const about = url ? { url } : null;
+
+  if (tool === "ArtifactData") return about && unread !== true && DATA_ACTIONS.has(String(shown.action)) ? { kind: "call", input: shown } : unsupported;
+  if (tool === "ArtifactComments") {
+    if (!about || unread === true || !COMMENT_ACTIONS.has(String(shown.action))) return unsupported;
+    return { kind: "call", input: shown.action === "resolve" && args.asked_in === "chat" ? { ...shown, asked_in: "chat" } : shown };
+  }
+
+  switch (name) {
+    case "get_artifact":
+    case "read_artifact":
+    case "read_shared_artifact":
+      // A range is left out: the Artifact tool saves the whole page to a file and says where.
+      return about && only("slug", "offset", "limit") ? { kind: "call", input: { action: "read", ...about } } : unsupported;
+    case "read_file": {
+      const which = text(args.path) ? { path: args.path } : Array.isArray(args.paths) && args.paths.length > 0 ? { paths: args.paths } : null;
+      return about && which && only("slug", "path", "paths", "offset", "limit", "max_bytes") ? { kind: "call", input: { action: "read", ...about, ...which } } : unsupported;
+    }
+    case "read_asset":
+      return about && text(args.id) && only("slug", "id") ? { kind: "call", input: { action: "read", ...about, path: args.id } } : unsupported;
+    case "list_files":
+      return about && only("slug") ? { kind: "call", input: { action: "list", ...about, scope: "files" } } : unsupported;
+    case "list_assets":
+      return about && only("slug", "after") ? { kind: "call", input: { action: "list", ...about, scope: "assets", ...(text(args.after) ? { after: args.after } : {}) } } : unsupported;
+    case "list_artifacts": {
+      if (!only("query", "limit", "shared_only", "by_name", "paged", "type")) return unsupported;
+      const limit = typeof args.limit === "number" && args.limit >= 1 ? { limit: Math.min(200, Math.floor(args.limit)) } : {};
+      const shared = args.shared_only === true || args.by_name === true ? { scope: "shared" } : {};
+      return { kind: "call", input: { action: "list", ...shared, ...(text(args.query) ? { search: args.query } : {}), ...(text(args.type) ? { type: args.type } : {}), ...limit } };
+    }
+    case "pin_artifact":
+    case "unpin_artifact":
+      return about && only("slug") ? { kind: "call", input: { action: name === "pin_artifact" ? "pin" : "unpin", ...about } } : unsupported;
+    case "publish_files": {
+      const isNew = text(args.slug) === null;
+      if ((!isNew && !about) || !only("slug", "title", "artifact_title", "shared_live", "base_version", "files", "remove", "icon", "label", "contract", "mode")) return unsupported;
+      if (args.mode !== undefined && args.mode !== "patch") return unsupported;
+      const files: Record<string, unknown> = {};
+      let page: string | null = null;
+      for (const file of Array.isArray(args.files) ? (args.files as Record<string, unknown>[]) : []) {
+        const [as, path] = [text(file?.as), text(file?.path)];
+        if (!as || !path) return unsupported;
+        if (as === "index.html") page = path;
+        else files[as] = path;
+      }
+      for (const path of Array.isArray(args.remove) ? args.remove : []) {
+        if (typeof path !== "string" || path === "index.html" || path in files) return unsupported;
+        files[path] = null;
+      }
+      // The Artifact tool always wants a `file_path`. Without the page it takes a data file, which only a page made
+      // from a type accepts: a plain page refuses anything but HTML (`FILES_ONLY_REFUSED`), so it can't be replaced by
+      // one. An HTML file could replace it, so that is never sent as `file_path`.
+      const filesOnly = page === null;
+      const lead = page ?? text(Object.entries(files).find(([as, path]) => typeof path === "string" && !/\.(x?html?|md)$/i.test(as) && !/\.(x?html?|md)$/i.test(path))?.[1]);
+      if (!lead) return unsupported;
+      const rest = Object.fromEntries(["title", "icon", "label", "contract"].filter((key) => text(args[key])).map((key) => [key, args[key]]));
+      return {
+        kind: "call", input: { action: "publish", ...(isNew ? {} : about), file_path: lead, ...(Object.keys(files).length ? { files } : {}), ...rest },
+        ...(filesOnly ? { filesOnly } : {}),
+        ...(isNew ? { newPage: true } : text(args.base_version) ? { baseVersion: text(args.base_version)! } : {}),
+      };
+    }
+    case "upload_asset": {
+      const files = Array.isArray(args.files) ? (args.files as Record<string, unknown>[]) : [];
+      const paths = files.map((file) => text(file?.path)).filter((path): path is string => path !== null);
+      const persons = files.filter((file) => file?.origin === "person").length;
+      if (!about || paths.length === 0 || paths.length !== files.length || (persons !== 0 && persons !== files.length)) return unsupported;
+      if (!only("slug", "files", "shared_live", "artifact_title")) return unsupported;
+      return { kind: "call", input: { action: "publish", ...about, asset: true, ...(paths.length === 1 ? { file_path: paths[0] } : { file_paths: paths }), ...(persons ? { origin: "person" } : {}) } };
+    }
+    case "copy_asset":
+      return about && text(input.from_url) && Array.isArray(args.ids) && args.ids.length > 0 && only("slug", "from", "ids", "shared_live", "artifact_title")
+        ? { kind: "call", input: { action: "publish", ...about, asset: true, from_url: input.from_url, asset_ids: args.ids } } : unsupported;
+    case "create_from_type":
+      return text(input.type_url) && only("slug", "title") ? { kind: "call", input: { action: "publish", type_url: input.type_url, ...(text(args.title) ? { title: args.title } : {}) }, newPage: true } : unsupported;
+    case "delete_artifact":
+    case "delete_asset":
+      // The caller's own, as the Artifact tool's delete is (`classify`).
+      return { kind: "call", input: shown };
+    default:
+      return unsupported;
+  }
+}
+
+/** The Artifact tool's refusal of a files-only update of a page that wasn't made from a type. */
+export const FILES_ONLY_REFUSED = /page must be \.html/;
+export const FILES_ONLY_HINT = "nothing was published: this page takes an update only together with the page itself. Publish again with index.html, built on its live version, among the files";
+
+/** Beside a call that runs on the caller's own account though its page, or the person's gallery, is another account's. */
+export function notRoutedNote(owner: string): string {
+  return `Smart Session can't run this kind of artifact call as ${owner}, so it runs on this session's own account. If it can't find or change the page, that is why. A page it creates belongs to this account and the user may not be able to open it: publish pages with ${toolName(true)} (or ${toolName(false)}) instead.`;
+}
+
 /** A claude-artifacts call for a helper, and the files it may Read first (the tool reads what it publishes). */
 export interface McpCall { readonly tool: string; readonly input: Record<string, unknown>; readonly reads?: readonly string[] }
 /** A claude-artifacts call, or why a call has none. */
@@ -320,6 +449,8 @@ export interface HookInput {
   readonly pages: readonly OwnedPage[];
   /** The caller is itself a helper (by its environment or label). */
   readonly isHelper: boolean;
+  /** The call asked for a new page (`CallerCall`): never an update of the page this file made before. */
+  readonly newPage?: boolean;
   /** Epoch ms; now by default. */
   readonly now?: number;
 }
@@ -441,7 +572,7 @@ export function decide(hook: HookInput): HookDecision {
   }
   // Republishing a file this caller published before updates that page, as it would have in the
   // caller's own session.
-  const previous = action.filePath === null ? undefined : [...hook.pages].reverse()
+  const previous = action.filePath === null || hook.newPage ? undefined : [...hook.pages].reverse()
     .find((row) => row.callerAgentId === hook.callerAgentId && row.filePath === action.filePath);
   return {
     ...common,
@@ -549,6 +680,9 @@ export function notTargetPageReason(url: string, target: string, owner: string |
 }
 
 /** The first claude.ai artifact link in a text. */
+/** How the Artifact tool's text starts when a publish made or updated a page; a page made from a type has its own words for both. */
+const MADE = /^(?:Published|Created a new Artifact at|Updated the Artifact at)\b/;
+
 export function extractUrl(reply: string | null | undefined): string | null {
   const match = reply?.match(/https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9_-]+/);
   return match ? match[0] : null;
@@ -710,7 +844,7 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
     // anything else (a refusal, "no write access", an error) is the reason it didn't.
     const read = tool === "Artifact" && action === "read" ? versionIn(item.output) : null;
     const published = tool === "Artifact" && action === "publish"
-      && (/^Published\b/.test(item.output.trim()) || (item.input.asset === true && /^(?:assets? uploaded|uploaded \d+ assets?)\b/i.test(item.output.trim())));
+      && (MADE.test(item.output.trim()) || (item.input.asset === true && /^(?:assets? uploaded|uploaded \d+ assets?)\b/i.test(item.output.trim())));
     const failed = item.failed || /^(?:error\b|refused\b)/i.test(item.output.trim())
       || (tool === "Artifact" && action === "read" && read === null)
       || (tool === "Artifact" && action === "publish" && !published);
@@ -749,13 +883,25 @@ export function readTurn(items: readonly TurnItem[], tool = "Artifact", lastMess
  * The url and version a direct Artifact call's result names, for the owner record. Reads both the
  * structured result (`{ url, version }`, `{ artifactRead: { ver } }`) and the text form.
  */
+/** A claude-artifacts read counts only when it showed the whole page: not its details, one file or a part (`#part`). */
+function recordFromMcpRead(input: ArtifactInput, response: unknown): { url: string; versionId: string; via: "read" } | null {
+  const call = input.mcp_call as { tool_name?: unknown } | null;
+  if (call?.tool_name !== `${MCP_ARTIFACTS}read_artifact`) return null;
+  const first = Array.isArray(response) ? text((response[0] as { text?: unknown } | undefined)?.text) : typeof response === "string" ? response : null;
+  const summary = first ? mcpPayload(first) : null;
+  const url = text(input.url) ?? text(summary?.url);
+  const version = text(summary?.version);
+  return url && version && !version.includes("#") ? { url: normalizeUrl(url), versionId: version, via: "read" } : null;
+}
+
 export function recordFrom(input: ArtifactInput, response: unknown): { url: string; versionId: string | null; via: "direct" | "read" } | null {
   const action = text(input.action) ?? "publish";
   if (action !== "publish" && action !== "read") return null;
   if (action === "publish" && input.asset === true) return null;
+  if ("mcp_call" in input && action === "read") return recordFromMcpRead(input, response);
   const object = response && typeof response === "object" ? (response as Record<string, unknown>) : null;
   const raw = typeof response === "string" ? response : (() => { try { return JSON.stringify(response) ?? ""; } catch { return ""; } })();
-  if (action === "publish" && typeof response === "string" && !/^Published\b/.test(response.trim())) return null;
+  if (action === "publish" && typeof response === "string" && !MADE.test(response.trim())) return null;
   const read = object?.read && typeof object.read === "object" ? (object.read as Record<string, unknown>) : null;
   const url = extractUrl(text(object?.url) ?? text(read?.url) ?? text(input.url) ?? raw);
   if (!url) return null;

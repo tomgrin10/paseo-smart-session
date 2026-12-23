@@ -1088,6 +1088,22 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   from another artifact, ArtifactData or ArtifactComments), the result says so in one line. Root cause (2026-12-22): the
   main account's sessions lost Artifact, the prompt allowed no other tool, and every republish failed. Tests:
   `publish-as-artifact-tools.test.ts`.
+- **Invariant (`mcp-call-rebuilt`): what a hook is shown for a claude-artifacts call is never run.** Claude Code (seen in
+  2.1.354, undocumented) shows hooks each `mcp__claude-artifacts__*` call as the Artifact, ArtifactData or
+  ArtifactComments call it resembles, with the call itself in `mcp_call` and `unread: true` when it couldn't show it
+  whole. The look-alike loses things (a stylesheet-only publish names the stylesheet as `file_path`, the page;
+  base_version, removals and read ranges are gone), so `callerCall` rebuilds the Artifact call from the original. A
+  parameter or tool it doesn't know makes the call `unsupported`: it runs as it is on the caller's account, with
+  `notRoutedNote`, never with something dropped. An update without the
+  page (`filesOnly`) sends a data file as `file_path`: right for a page made from a type, refused by a plain page, and an
+  HTML file is never sent that way because it could replace the page. Calls about no page (`NO_PAGE_TOOLS`, mirrored in the hook) pass at
+  once. The caller's `base_version` is the version it saw. In the owner record only a whole `read_artifact` counts as
+  seeing the page: not get_artifact, one file, or a `#part`. Root cause (2026-12-23): the extra parameter went to the
+  helper's Artifact tool, which refused every such call. Tests: `publish-as-routing.test.ts`, `mcp-call-rebuilt`.
+- A helper's session has seen none of a page's supporting files, and the Artifact tool refuses to replace or remove an
+  unseen one. When the live version is the one the caller saw, and only then, `runHelper` names the caller's own `files`
+  in `overwrite_unread`. A page made from a type answers "Created a new Artifact at" and "Updated the Artifact at", not
+  "Published" (`MADE`): read as failures, they had callers publish twice (both found live 2026-12-23).
 - **Invariant (`helper-limits`): a helper's limits hold outside the helper, never only in its prompt.** It runs in mode
   `default` with `permissions.ask: ["*"]`, so every tool call it makes, one the person's or the folder's settings allow
   included, waits as a permission request, and `step` in `server/publish-as.ts` answers it from the turn's `HelperGate`

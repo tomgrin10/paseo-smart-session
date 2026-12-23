@@ -38,7 +38,10 @@ import {
   titleOf,
   type McpPlan,
   accessReason,
+  callerCall,
   classify,
+  FILES_ONLY_HINT,
+  FILES_ONLY_REFUSED,
   conflictReason,
   decide,
   failureReason,
@@ -46,6 +49,7 @@ import {
   isReadCall,
   notTargetPageReason,
   normalizeUrl,
+  notRoutedNote,
   ownerName,
   publishPrompt,
   readPrompt,
@@ -324,9 +328,14 @@ async function runHelperOnce(
       if (replaces && reading.readToView && reading.savedPath && job.expectedVersion !== undefined) view = { path: reading.savedPath, lines: reading.readToView.lines };
     }
     const title = url ? null : await newPageTitle(job.input);
-    const alt = mcpPublish(job.input, { live, title });
+    // The Artifact tool won't replace or remove a file its own session hasn't seen, and a helper's session is always
+    // new. The caller named these files and saw this very version, so the helper may say so; without that, it may not.
+    const seen = url !== null && viewedVersion !== null && viewedVersion === job.expectedVersion && job.input.asset !== true;
+    const touched = seen && job.input.files && typeof job.input.files === "object" ? Object.keys(job.input.files) : [];
+    const input: ArtifactInput = touched.length > 0 ? { ...job.input, overwrite_unread: touched } : job.input;
+    const alt = mcpPublish(input, { live, title });
     const digests = await digestsOf(stagedPaths(job.input));
-    const publish = (plan: McpPlan) => step(publishPrompt(job.input, view, plan), { ...helperGate("Artifact", job.input, plan, [...stagedPaths(job.input), ...(view ? [view.path] : [])]), digests });
+    const publish = (plan: McpPlan) => step(publishPrompt(input, view, plan), { ...helperGate("Artifact", input, plan, [...stagedPaths(job.input), ...(view ? [view.path] : [])]), digests });
     let ran = await publish(alt);
     if ("stop" in ran) return ran.stop;
     if (!ran.reading.url && url && live && ran.reading.sharedNeeded && ran.reading.sharedNeeded !== live.shared) {
@@ -388,8 +397,14 @@ async function newPageTitle(input: ArtifactInput): Promise<string | null> {
 export async function stage(input: ArtifactInput, callerCwd: string, stageRoot: string, jobId: string): Promise<ArtifactInput> {
   const base = typeof input.root === "string" ? resolve(callerCwd, input.root) : callerCwd;
   let count = 0;
-  const copy = async (source: string, from = base): Promise<string> => {
+  // One copy a source: a data file named as both `file_path` and in `files` must stay the same file.
+  const copies = new Map<string, Promise<string>>();
+  const copy = (source: string, from = base): Promise<string> => {
     const absolute = isAbsolute(source) ? source : resolve(from, source);
+    if (!copies.has(absolute)) copies.set(absolute, copyOnce(absolute));
+    return copies.get(absolute)!;
+  };
+  const copyOnce = async (absolute: string): Promise<string> => {
     const target = join(stageRoot, jobId, String(count++), basename(absolute));
     await mkdir(join(stageRoot, jobId, String(count - 1)), { recursive: true });
     await copyFile(absolute, target);
@@ -468,7 +483,10 @@ export async function recordCall(request: { callerAgentId: string | null; tool?:
   const accountId = (await sessionAccountOf(request.callerAgentId))
     ?? view.accounts.find((account) => account.family === "claude" && account.kind === "main")?.id;
   if (!accountId) return { recorded: false };
-  const filePath = found.via === "direct" && typeof request.input.file_path === "string" && isAbsolute(request.input.file_path) ? request.input.file_path : null;
+  // The page's own file: a claude-artifacts publish of other files names one of them as `file_path`.
+  const asked = callerCall(request.input);
+  const page = asked.kind === "call" && !asked.filesOnly ? asked.input.file_path : null;
+  const filePath = found.via === "direct" && typeof page === "string" && isAbsolute(page) ? page : null;
   await remember({ url: found.url, callerAgentId: request.callerAgentId, filePath, accountId, at: new Date().toISOString(), versionId: found.versionId, via: found.via });
   return { recorded: true };
 }
@@ -705,12 +723,16 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
   const isHelper = request.isHelper === true || (request.callerAgentId !== null && helpers.has(request.callerAgentId));
   const pages = await readPages();
   // Paths compared with recorded pages are absolute, as they are stored.
-  const input: ArtifactInput = typeof request.input.file_path === "string" && request.input.file_path !== ""
-    ? { ...request.input, file_path: resolve(request.cwd, request.input.file_path) }
-    : request.input;
+  // `mcp-call-rebuilt`: a claude-artifacts call reaches the hook as a look-alike; route what the caller really asked.
+  const asked = callerCall(request.input, request.tool);
+  if (asked.kind === "no-page") return { decision: "pass", why: "not-a-publish", note: null };
+  const input: ArtifactInput = typeof asked.input.file_path === "string" && asked.input.file_path !== ""
+    ? { ...asked.input, file_path: resolve(request.cwd, asked.input.file_path) }
+    : asked.input;
   const tool = request.via === "tool";
   const plan = decide({
     callerAgentId: request.callerAgentId, provider: "claude", input, isHelper, pages, zerosub: view, tool: request.tool ?? "Artifact",
+    newPage: asked.kind === "call" && asked.newPage === true,
     // The tool publishes whatever the setting says; it is the explicit path.
     settings: {
       enabled: tool || settings.publishAsMain,
@@ -718,6 +740,7 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
       useExtraUsage: settings.publishAsExtraUsage,
     },
   });
+  if (asked.kind === "unsupported" && plan.decision !== "pass") return { decision: "pass", why: "no-equivalent", note: notRoutedNote(ownerName(plan.target)) };
   if (plan.decision === "refuse") {
     await logRun({ caller: request.callerAgentId, via: request.via, tool: request.tool ?? "Artifact", helperId: null, ms: 0, outcome: "refused", why: plan.why, account: plan.target.id });
     return { decision: "refused", why: plan.why, note: plan.note };
@@ -726,6 +749,8 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
   if (plan.decision === "pass") return { decision: "pass", why: plan.why, note: plan.note };
 
   const target = plan.target;
+  // The version the caller says it builds on beats the one last recorded for it.
+  const expectedVersion = (asked.kind === "call" ? asked.baseVersion : undefined) ?? plan.expectedVersion;
   const jobId = randomUUID();
   const queuedAt = Date.now();
   const filePath = plan.filePath === null ? null : resolve(request.cwd, plan.filePath);
@@ -740,7 +765,7 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
       const staged = await stage(plan.input, request.cwd, stageRoot, jobId);
       const go = (ops: HelperOps) => runHelper(ops, {
         target, input: staged, cwd: stageRoot, parentAgentId: isHelper ? null : request.callerAgentId, extraUsage: plan.extraUsage, mode: plan.mode, tool: plan.tool,
-        expectedVersion: plan.expectedVersion, liveDir: join(dir(), "live"),
+        expectedVersion, liveDir: join(dir(), "live"),
       }, {
         newId: () => { const id = randomUUID(); helpers.add(id); return id; },
       });
@@ -754,7 +779,8 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
   const noFallback = typeof plan.input.url === "string" && !isReadCall(plan.input, plan.tool)
     ? { url: plan.input.url, kind: classify(plan.input, plan.tool).kind === "show" ? "show" as const : "update" as const }
     : null;
-  const promise = tail.then(run, run).then((result) => (noFallback ? { ...result, noFallback } : result)).then(async (result) => {
+  const filesOnly = asked.kind === "call" && asked.filesOnly === true;
+  const promise = tail.then(run, run).then((result) => (filesOnly && FILES_ONLY_REFUSED.test(result.error ?? "") ? { ...result, error: FILES_ONLY_HINT } : result)).then((result) => (noFallback ? { ...result, noFallback } : result)).then(async (result) => {
     if (result.helperId) helpers.delete(result.helperId);
     const at = new Date().toISOString();
     if (request.callerAgentId && result.url) {
@@ -762,10 +788,10 @@ export async function startPublish(request: PublishRequest): Promise<StartResult
       // What the caller has now seen: the version it made, the live version it was handed to merge,
       // or the version it read.
       // An asset upload shows the caller nothing of the page, so what it last saw stands.
-      if (result.outcome === "published") await remember({ ...row, filePath, versionId: plan.input.asset === true ? plan.expectedVersion : result.versionId ?? null, via: "helper" }).catch(() => undefined);
+      if (result.outcome === "published") await remember({ ...row, filePath, versionId: plan.input.asset === true ? expectedVersion : result.versionId ?? null, via: "helper" }).catch(() => undefined);
       else if (result.outcome === "conflict") await remember({ ...row, filePath, versionId: result.versionId ?? null, via: "read" }).catch(() => undefined);
-      // Part of a page isn't the page: what the caller last published or saw whole stands.
-      else if (result.outcome === "done" && plan.tool === "Artifact" && result.versionId && !result.partial) await remember({ ...row, filePath: null, versionId: result.versionId, via: "read" }).catch(() => undefined);
+      // Part of a page, or one of its files, isn't the page: what the caller last published or saw whole stands.
+      else if (result.outcome === "done" && plan.tool === "Artifact" && result.versionId && !result.partial && plan.input.path === undefined && plan.input.paths === undefined) await remember({ ...row, filePath: null, versionId: result.versionId, via: "read" }).catch(() => undefined);
     }
     await logRun({
       caller: request.callerAgentId, via: request.via, tool: plan.tool, mode: plan.mode, helperId: result.helperId, ms: result.ms, outcome: result.outcome,
