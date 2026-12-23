@@ -1,2 +1,0 @@
-- The app stays quick with hundreds of workspaces: Smart Session now sends it only what is on screen, a few KB instead of hundreds every half minute.
-- A Codex account that isn't in use no longer fills its 14-day chart with thousands of empty session windows.

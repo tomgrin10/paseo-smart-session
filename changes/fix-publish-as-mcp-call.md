@@ -1,5 +1,0 @@
-- Reading, listing and publishing artifacts from another account works again in sessions where Claude Code offers the claude-artifacts tools. Those calls failed with "unexpected parameter mcp_call".
-- Reading Claude's artifact guide no longer starts a helper on your main account.
-- Reading one file or only the details of a page no longer counts as having seen the whole page, so a newer version isn't overwritten by mistake.
-- Updating a page's stylesheet, script or other extra file, or removing one, no longer fails when the page is published as your main account.
-- Creating or updating a page made from a type, such as slides or a design, no longer reports a failure after it worked.
