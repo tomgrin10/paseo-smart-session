@@ -19,6 +19,7 @@ import { join } from "node:path";
 
 import { resolveDaemonPassword } from "./daemon-password.mjs";
 import { daemonUrlFromListen } from "./hooklib/daemon-url.mjs";
+import { sendQueued, type TurnBehavior } from "./send-queued.ts";
 
 const CONNECT_TIMEOUT_MS = 10_000;
 
@@ -27,7 +28,9 @@ export interface DaemonClient {
   close(): Promise<void>;
   fetchAgents(): Promise<unknown>;
   listProviderUsage(): Promise<unknown>;
-  sendMessage(agentId: string, text: string, options?: { activeTurnBehavior?: "steer" }): Promise<unknown>;
+  sendMessage(agentId: string, text: string, options?: { messageId?: string; activeTurnBehavior?: TurnBehavior }): Promise<unknown>;
+  /** Takes a queued message back unless it is already starting (Paseo 0.18.2+). */
+  withdrawAgentQueueItem?(agentId: string, messageId: string): Promise<{ withdrawn: boolean }>;
   /** The daemon's hello; its `version` says whether a steered message waits out a compaction (`queuesContinuation`). */
   getLastServerInfoMessage?(): { version?: string | null } | null;
   /** The publish-as helper's lifecycle (`server/publish-as.ts`). */
@@ -384,12 +387,24 @@ export async function sendToAgent(
   client: DaemonClient,
   agentId: string,
   text: string,
-  options?: { steer?: boolean },
-): Promise<void> {
-  // Without a behaviour Paseo sends a plugin's message as `interrupt`, which replaces a running turn. `steer` is
-  // passed only on a daemon that waits out a compaction for it (`queuesContinuation`); older ones never see it.
-  if (options?.steer === true) await client.sendMessage(agentId, text, { activeTurnBehavior: "steer" });
-  else await client.sendMessage(agentId, text);
+  options?: { steer?: boolean; messageId?: string },
+): Promise<boolean> {
+  // Queued, so it never replaces a turn that started meanwhile (`sends-never-replace`). Before Paseo 0.18.2 it goes
+  // out as it always did: `steer` only on a daemon that waits out a compaction for it (`queuesContinuation`).
+  const messageId = options?.messageId;
+  return sendQueued(
+    (behavior) => client.sendMessage(agentId, text, { ...(messageId === undefined ? {} : { messageId }), ...(behavior === undefined ? {} : { activeTurnBehavior: behavior }) }),
+    options?.steer === true ? "steer" : "plain",
+  );
+}
+
+/** Takes a queued message back. True only when it was still waiting, so it never reached the agent. Never throws. */
+export async function withdrawFromAgent(client: DaemonClient, agentId: string, messageId: string): Promise<boolean> {
+  try {
+    return (await client.withdrawAgentQueueItem?.(agentId, messageId))?.withdrawn === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The daemon's version from its hello (`server_info.version`), or null when the client doesn't say. */
