@@ -1,7 +1,7 @@
 {
   "name": "paseo-smart-session",
   "type": "module",
-  "version": "3.10.4",
+  "version": "3.10.5-beta.0",
   "license": "MIT",
   "description": "See when your Claude plan runs out, and let Paseo agents checkpoint and compact themselves.",
   "repository": {
