@@ -61,7 +61,7 @@ export function makeSettings(client: PluginClientContext) {
     const query = useQuery({ queryKey: ["smart-session", "settings"], queryFn: () => read({}), refetchInterval: 60_000 });
     const install = useQuery({ queryKey: ["smart-session", "install"], queryFn: () => readInstall({}), refetchInterval: 5 * 60_000 });
     const readSubscriptions = useRpc(subscriptionsStatus);
-    const subscriptions = useQuery({ queryKey: ["smart-session", "subscriptions"], queryFn: () => readSubscriptions({}), refetchInterval: 5 * 60_000 });
+    const subscriptions = useQuery({ queryKey: ["smart-session", "subscriptions"], queryFn: () => readSubscriptions({ brief: true }), refetchInterval: 5 * 60_000 });
     const readRuns = useRpc(publishAsRuns);
     const runs = useQuery({ queryKey: ["smart-session", "publish-runs"], queryFn: () => readRuns({ limit: 5 }), refetchInterval: 60_000 });
     const guard = useSettings(guardPreferences);
@@ -91,7 +91,7 @@ export function makeSettings(client: PluginClientContext) {
       setSaving(true);
       try {
         await write(patch);
-        await refreshPills(() => readEnrolment({}));
+        await refreshPills(readEnrolment);
         await queryClient.invalidateQueries({ queryKey: ["smart-session"] });
         toast.show(message);
       } catch (error) {

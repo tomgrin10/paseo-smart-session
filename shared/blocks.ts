@@ -164,6 +164,18 @@ function seal(open: OpenBlock): Block {
  * nobody was watching, which is a fact about the recorder and must stay visible in
  * the output rather than being smoothed over.
  */
+/**
+ * One window's finished blocks, oldest first. A block replaced before its reset with nothing used was never a window: an
+ * idle Codex login reports a reset that slides with the clock, one new instant a reading (2,391 of them in 14 days,
+ * 2026-12-23, against about 27 real windows).
+ */
+export function finishedWindows(blocks: readonly Block[], windowId: string): Pick<Block, "startAt" | "resetsAt" | "firstSeenAt" | "peakPct">[] {
+  const own = blocks.filter((block) => block.windowId === windowId);
+  return own.slice(0, -1).filter((block, i) => block.peakPct > 0 || block.resetsAt === null
+    || Date.parse(own[i + 1]!.firstSeenAt) >= Date.parse(block.resetsAt) - 60_000)
+    .map(({ startAt, resetsAt, firstSeenAt, peakPct }) => ({ startAt, resetsAt, firstSeenAt, peakPct }));
+}
+
 export function segmentBlocks(
   samples: readonly UsageSample[],
   options: { readonly gapMs?: number } = {},

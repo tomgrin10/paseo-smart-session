@@ -52,7 +52,7 @@ export function watchSubscriptions(client: PluginClientContext, onChange?: (next
   let timer: ReturnType<typeof setTimeout> | null = null;
   const refresh = async () => {
     try {
-      const next = await client.rpc(subscriptionsStatus, {});
+      const next = await client.rpc(subscriptionsStatus, { brief: true });
       if (!stopped) { publishSubscriptions(next); onChange?.(next); }
     } catch {
       // Keep the last reading across a brief disconnect.

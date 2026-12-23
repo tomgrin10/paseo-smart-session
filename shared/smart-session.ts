@@ -49,7 +49,7 @@ export const RecorderStatusSchema = z.object({
 export const budgetStatus = defineRpc({
   name: "smart-session.budget",
   /** The asking agent, so the answer can describe the account it runs on. Optional: panels omit it. */
-  input: z.object({ agentId: z.string().min(1).optional() }),
+  input: z.object({ agentId: z.string().min(1).optional(), /** Without the charts' data (`small-replies`). */ brief: z.boolean().optional() }),
   output: z.object({
     windows: z.array(WindowStatusSchema),
     /**
@@ -131,7 +131,8 @@ export const SubscriptionSchema = z.object({
  */
 export const subscriptionsStatus = defineRpc({
   name: "smart-session.subscriptions",
-  input: z.object({}),
+  /** `brief`: every account without its charts' data; `accountId`: that one account with it (`small-replies`). */
+  input: z.object({ brief: z.boolean().optional(), accountId: z.string().optional() }),
   output: z.object({
     zerosub: z.boolean(),
     autoSwitch: z.boolean(),

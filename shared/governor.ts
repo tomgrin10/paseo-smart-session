@@ -369,16 +369,23 @@ export const AgentEnrolmentSchema = z.object({
 export const EnrolmentStateSchema = z.object({
   showPill: z.boolean(),
   enabled: z.boolean(),
-  /** Only agents with a state file or an explicit answer. Anyone absent is off. */
+  /** Only agents with a state file or an explicit answer. Anyone absent is off. Empty in an answer to `since`. */
   agents: z.array(AgentEnrolmentSchema),
+  /** In an answer to `since`: the enrolled agents' keys (`enrolmentKey`), absent when they are the ones the caller has. */
+  enrolled: z.array(z.string()).optional(),
+  version: z.string().optional(),
   /** The compact bands, so a pill can mark where its session will be asked. Optional for older daemons. */
   thresholds: ThresholdsSchema.optional(),
 });
 export type EnrolmentState = z.infer<typeof EnrolmentStateSchema>;
 
+/** An agent in the enrolled list: a UUID's first 13 characters tell agents apart at under half the size. */
+export const enrolmentKey = (agentId: string): string => (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(agentId) ? agentId.slice(0, 13) : agentId);
+
 export const enrolmentState = defineRpc({
   name: "smart-session.enrolment.state",
-  input: z.object({}),
+  /** `since`: the version the caller has ("" for none); unchanged enrolment then isn't sent again (`small-replies`). */
+  input: z.object({ since: z.string().optional() }),
   output: EnrolmentStateSchema,
 });
 

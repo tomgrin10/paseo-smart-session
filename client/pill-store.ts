@@ -5,8 +5,18 @@
  * at once instead of waiting out a poll.
  */
 
-import type { EnrolmentState } from "../shared/governor";
+import { enrolmentKey, type EnrolmentState } from "../shared/governor.ts";
 import type { Thresholds } from "../shared/thresholds";
+
+/** Who is enrolled, asked by agent id. */
+export interface Enrolled { has(agentId: string): boolean; readonly size: number }
+
+class EnrolledKeys implements Enrolled {
+  readonly keys: ReadonlySet<string>;
+  constructor(keys: Iterable<string>) { this.keys = new Set(keys); }
+  has(agentId: string): boolean { return this.keys.has(enrolmentKey(agentId)); }
+  get size(): number { return this.keys.size; }
+}
 
 export interface PillState {
   /** Both switches folded into one answer: is Smart Compact's part of the pill wanted. */
@@ -15,7 +25,7 @@ export interface PillState {
   readonly compactOn: boolean;
   /** The "pill on every session" preference, on its own; it also covers protection. */
   readonly pillOn: boolean;
-  readonly enrolled: ReadonlySet<string>;
+  readonly enrolled: Enrolled;
   /** The compact bands; null until the daemon has answered. */
   readonly thresholds: Thresholds | null;
 }
@@ -26,7 +36,9 @@ export interface PillState {
  * The alternative — assume shown, then retract — flashes a pill at everyone who
  * turned it off, every time the app loads.
  */
-let current: PillState = { showPill: false, compactOn: false, pillOn: false, enrolled: new Set(), thresholds: null };
+let current: PillState = { showPill: false, compactOn: false, pillOn: false, enrolled: new EnrolledKeys([]), thresholds: null };
+/** The server's version of `current.enrolled`; "" when it may differ, so the next read gets the whole list. */
+let version = "";
 
 /** The current answer, for code outside React. */
 export function state(): PillState {
@@ -53,14 +65,18 @@ function publish(next: PillState): void {
 
 /** Marks one agent enrolled or not after a write, without waiting for the next read. */
 export function noteEnrolment(agentId: string, enrolled: boolean): void {
-  const next = new Set(current.enrolled);
-  if (enrolled) next.add(agentId);
-  else next.delete(agentId);
-  publish({ ...current, enrolled: next });
+  const next = new Set(current.enrolled instanceof EnrolledKeys ? current.enrolled.keys : []);
+  if (enrolled) next.add(enrolmentKey(agentId));
+  else next.delete(enrolmentKey(agentId));
+  version = "";
+  publish({ ...current, enrolled: new EnrolledKeys(next) });
 }
 
-function enrolmentSet(agents: EnrolmentState["agents"]): ReadonlySet<string> {
-  return new Set(agents.filter((agent) => agent.enrolled).map((agent) => agent.agentId));
+/** The answer's enrolled agents; what this bundle has when the server says nothing changed. */
+function enrolledIn(next: EnrolmentState): Enrolled {
+  if (next.enrolled !== undefined) return new EnrolledKeys(next.enrolled);
+  if (next.version !== undefined) return current.enrolled;
+  return new EnrolledKeys(next.agents.filter((agent) => agent.enrolled).map((agent) => enrolmentKey(agent.agentId)));
 }
 
 /**
@@ -70,13 +86,18 @@ function enrolmentSet(agents: EnrolmentState["agents"]): ReadonlySet<string> {
  * entry, a Command Center item and the screens, and each of those holds a different
  * flavour of RPC caller.
  */
-export async function refreshPills(fetch: () => Promise<EnrolmentState>): Promise<void> {
-  const next = await fetch();
+export async function refreshPills(fetch: (input: { since: string }) => Promise<EnrolmentState>): Promise<void> {
+  const since = version;
+  const next = await fetch({ since });
+  // A switch flipped during the read: "nothing changed" was said about the list from before it.
+  if (next.version !== undefined && next.enrolled === undefined && version !== since) return refreshPills(fetch);
+  const enrolled = enrolledIn(next);
+  version = next.version ?? "";
   publish({
     showPill: next.enabled && next.showPill,
     compactOn: next.enabled,
     pillOn: next.showPill,
-    enrolled: enrolmentSet(next.agents),
+    enrolled,
     thresholds: next.thresholds ?? current.thresholds,
   });
 }

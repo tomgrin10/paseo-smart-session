@@ -1,16 +1,16 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { timelinePresentation, type TimelineData } from "../../shared/guard/timeline.ts";
-import { dismissPauseRpc, resumeNowRpc, statusRpc } from "../../shared/guard/contracts.ts";
+import { dismissPauseRpc, resumeNowRpc, settledRpc, statusRpc } from "../../shared/guard/contracts.ts";
 import { PAUSE_ACTIONS, actionNote, heldWork } from "../../shared/guard/presentation.ts";
 import { timestamp, type Pause } from "../../shared/guard/policy.ts";
 import { formatClock, formatDuration } from "../../shared/format.ts";
 import { formatMoment } from "../../shared/forecast.ts";
 import { Button, TextLink, text, useNow } from "../kit.tsx";
 import { Spinner } from "../motion.tsx";
-import { guardFailing, guardSnapshot, publishGuard, subscribeGuard } from "./status.ts";
+import { guardFailing, guardSnapshot, publishGuard, readSettled, settledPause, subscribeGuard } from "./status.ts";
 import { raised, tabular, withAlpha } from "../theme.ts";
 
 const providerName = (id: string) => (id === "claude" ? "Claude" : id === "codex" ? "Codex" : id);
@@ -40,6 +40,11 @@ export function GuardTimelineItem({ theme, agentId, item, layout, openOverview }
   const busy = action !== null;
   const [error, setError] = useState<string | null>(null);
   const live = ["paused", "recovery"].includes(item.data.event);
+  // The status holds only pending holds; how a finished one ended is read for the card that shows it, once.
+  const readEnded = useRpc(settledRpc);
+  const ended = useSyncExternalStore(subscribeGuard, () => settledPause(item.data.pauseId), () => settledPause(item.data.pauseId));
+  const over = live && loaded && pause === null;
+  useEffect(() => { if (over && ended === undefined) void readSettled(agentId, item.data.pauseId, readEnded).catch(() => undefined); }, [over, ended, status]);
   const statusError = live && failing ? "Couldn't check this pause. Retrying." : null;
   const now = useNow(live && pause?.phase === "waiting" ? 15_000 : 60_000);
   const act = async (kind: "resume" | "dismiss") => {
@@ -47,7 +52,7 @@ export function GuardTimelineItem({ theme, agentId, item, layout, openOverview }
     setAction(kind); setError(null);
     try {
       await (kind === "resume" ? resumeNow : dismissPause)({ agentId, pauseId: item.data.pauseId });
-      publishGuard(await readStatus({}));
+      publishGuard(await readStatus({ app: true }));
     } catch {
       setError(kind === "resume" ? "Resume could not be confirmed. Check the session before trying again."
         : "Dismissal could not be confirmed. Check the pause; retrying dismissal sends no message.");
@@ -88,11 +93,12 @@ export function GuardTimelineItem({ theme, agentId, item, layout, openOverview }
   }
 
   // A live pause: settled ones fold to a line.
-  if (loaded && (pause === null || pause.phase === "cancelled" || pause.phase === "resumed")) {
-    if (pause?.phase === "cancelled" && pause.dismissed) return line("Pause", c.foregroundMuted, "Released by you", "no message sent · no longer pauses at the limit");
-    if (pause?.phase === "resumed") return line("Pause", c.foregroundMuted, `Held at ${at}`, pause.manualResume ? `until ${formatClock(pause.settledAt)}` : `until the ${formatClock(pause.settledAt)} reset`);
+  if (over) {
+    if (ended === undefined) return line("Pause", c.foregroundMuted, `Held at ${at}`);
+    if (ended?.phase === "cancelled" && ended.dismissed) return line("Pause", c.foregroundMuted, "Released by you", "no message sent · no longer pauses at the limit");
+    if (ended?.phase === "resumed") return line("Pause", c.foregroundMuted, `Held at ${at}`, ended.manualResume ? `until ${formatClock(ended.settledAt)}` : `until the ${formatClock(ended.settledAt)} reset`);
     // The event that ended it has its own line; this one only says when.
-    return line("Pause", c.foregroundMuted, `Held at ${at}`, pause?.settledAt ? `ended ${formatClock(pause.settledAt)}` : "no longer active");
+    return line("Pause", c.foregroundMuted, `Held at ${at}`, ended?.settledAt ? `ended ${formatClock(ended.settledAt)}` : "no longer active");
   }
 
   const reset = timestamp(item.data.resetAt);

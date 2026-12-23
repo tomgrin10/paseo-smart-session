@@ -41,14 +41,14 @@ export function PausedSection({ theme, layout, host, navigation, status, shared:
       if (kind === "move") {
         // Move now says what happened (`move-now-says-what-happened`): its line is the toast, never a guess.
         const result = await moveNow({ agentId: pause.agentId, pauseId: pause.id });
-        publishGuard(await read({}));
+        publishGuard(await read({ app: true }));
         if (result.outcome === "held" || result.outcome === "not-held") toast.error(result.detail);
         else toast.show(result.detail);
         return;
       }
       if (kind === "release") await cancel({ agentId: pause.agentId });
       else await (kind === "resume" ? resumeNow : dismiss)({ agentId: pause.agentId, pauseId: pause.id });
-      publishGuard(await read({}));
+      publishGuard(await read({ app: true }));
       toast.show(kind === "resume" ? "Resumed · it no longer pauses at the limit" : kind === "dismiss" ? "Released · nothing was sent" : "Released");
     } catch (error) {
       // Move now says why it couldn't (no room, a pinned session, an older ZeroSub).
@@ -143,7 +143,7 @@ export function Exceptions({ theme, layout, status, titleOf }: { theme: Theme; l
   if (entries.length === 0) return null;
   const canAct = status.governor === "active";
   const reset = async (agentId: string) => {
-    try { await write({ agentId, enabled: null, source: "overview-use-default" }); publishGuard(await read({})); toast.show("Back to your default"); }
+    try { await write({ agentId, enabled: null, source: "overview-use-default" }); publishGuard(await read({ app: true })); toast.show("Back to your default"); }
     catch { toast.error("Couldn't change that session. Try again."); }
   };
   return <View style={{ gap: 2, paddingLeft: 25 }}>

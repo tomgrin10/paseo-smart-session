@@ -123,7 +123,7 @@ export function contributeClient(client: PluginClientContext, agents: AgentDirec
     sync();
   }
 
-  const refresh = () => refreshPills(() => client.rpc(enrolmentState, {}));
+  const refresh = () => refreshPills((input) => client.rpc(enrolmentState, input));
 
   const unsubscribeStore = subscribePills(sync);
   const unsubscribeGuard = subscribeGuard(sync);
@@ -197,7 +197,7 @@ export function contributePillItem(client: PluginClientContext, state: HostAgent
   }
 
   const removeItem = state.addComposerPillItem({ id: "smart-compact", title: "Smart Session", Component: SmartSessionPillItem });
-  const refresh = () => refreshPills(() => client.rpc(enrolmentState, {}));
+  const refresh = () => refreshPills((input) => client.rpc(enrolmentState, input));
   void refresh().catch(() => undefined);
   const timer = setInterval(() => void refresh().catch(() => undefined), REFRESH_MS);
   return () => {

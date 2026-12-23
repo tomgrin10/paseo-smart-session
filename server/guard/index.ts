@@ -31,10 +31,11 @@ import {
   runtimeRpc,
   setProtectionRpc,
   statusFeed,
+  settledRpc,
   statusRpc,
   type Governor,
 } from "../../shared/guard/contracts.ts";
-import { isPending, PolicySchema, sessionWindow, usedPct, type Policy, type State, type Usage } from "../../shared/guard/policy.ts";
+import { appPauses, isPending, PolicySchema, sessionWindow, usedPct, type Policy, type State, type Usage } from "../../shared/guard/policy.ts";
 import { agentGuardSummary, callerProtection, heldUntil } from "../../shared/guard/presentation.ts";
 import { moveWaitLine } from "../../shared/guard/hold.ts";
 import { sharedDaemon } from "../daemon.ts";
@@ -347,7 +348,7 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     statusChanged();
   };
 
-  /** `statusRpc`'s answer, also what the status feed pushes. */
+  /** `statusRpc`'s whole answer; the app gets `appStatus`. */
   const readStatus = async () => {
     const policy = await readPolicyOrDefaults();
     let state = emptyState();
@@ -371,14 +372,20 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
       providers: providerRows(policy),
     };
   };
-  server.handle(statusRpc, async (_, context) => {
+  /** What the app draws, polled or pushed (`small-replies`). */
+  const appStatus = async () => { const status = await readStatus(); return { ...status, pauses: appPauses(status.pauses) }; };
+  server.handle(statusRpc, async ({ app }, context) => {
     runtime = context.paseo;
-    return readStatus();
+    return app === true ? appStatus() : readStatus();
   });
+  server.handle(settledRpc, async ({ agentId }) => ({
+    pauses: (await readState().catch(emptyState)).pauses.filter((pause) => pause.agentId === agentId && !isPending(pause))
+      .map(({ id, phase, settledAt, dismissed, manualResume }) => ({ id, phase, settledAt, dismissed, manualResume })),
+  }));
   // Paseo 0.17.1+: the same answer pushed when it changes (after each pass and each action), so the pill, the sidebar
   // row and the chat card follow a pause at once with no client poll (`push-before-poll`). `checkedAt` moves every
   // pass and nothing draws it, so it alone pushes nothing. An older host refuses the feed and its clients keep polling.
-  const statusValues = new ValueFeed({ read: readStatus, key: ({ checkedAt: _checkedAt, ...rest }) => JSON.stringify(rest) });
+  const statusValues = new ValueFeed({ read: appStatus, key: ({ checkedAt: _checkedAt, ...rest }) => JSON.stringify(rest) });
   serveFeed(server, statusFeed, statusValues);
   const statusChanged = () => void statusValues.changed();
 

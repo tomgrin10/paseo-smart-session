@@ -10,7 +10,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { z } from "zod";
 
-import { statusFeed, statusRpc } from "../../shared/guard/contracts.ts";
+import { statusFeed, statusRpc, type SettledPause } from "../../shared/guard/contracts.ts";
 import { openFeed } from "../feed.ts";
 import { isPending, protects, timestamp, type Pause } from "../../shared/guard/policy.ts";
 import { heldUntil } from "../../shared/guard/hold.ts";
@@ -56,6 +56,28 @@ export function publishGuard(next: GuardStatus | null): void {
  */
 export function refreshGuard(): void {
   for (const wake of [...wakers]) wake();
+}
+
+/** How finished holds ended, by pause id: null for one the server no longer keeps. A finished hold never changes. */
+const settled = new Map<string, SettledPause | null>();
+const settling = new Map<string, Promise<void>>();
+
+export function settledPause(pauseId: string): SettledPause | null | undefined {
+  return settled.get(pauseId);
+}
+
+/** Reads how one session's holds ended, once for all its cards; `pauseId` is the hold a card on screen asks about. */
+export function readSettled(agentId: string, pauseId: string, read: (input: { agentId: string }) => Promise<{ pauses: SettledPause[] }>): Promise<void> {
+  if (settled.has(pauseId)) return Promise.resolve();
+  const running = settling.get(agentId);
+  if (running) return running.then(() => readSettled(agentId, pauseId, read));
+  const reading = read({ agentId }).then(({ pauses }) => {
+    for (const pause of pauses) settled.set(pause.id, pause);
+    if (!settled.has(pauseId)) settled.set(pauseId, null);
+    for (const listener of [...listeners]) listener();
+  }).finally(() => { settling.delete(agentId); });
+  settling.set(agentId, reading);
+  return reading;
 }
 
 /** The pending pause this process can act on for one session, if any. */
@@ -126,7 +148,7 @@ export function watchGuard(client: PluginClientContext, live?: Live): () => void
     if (timer !== null) clearTimeout(timer);
     timer = null;
     try {
-      const next = await client.rpc(statusRpc, {});
+      const next = await client.rpc(statusRpc, { app: true });
       if (!stopped) receive(next);
     } catch {
       // Keep the last confirmed reading across a brief disconnect.

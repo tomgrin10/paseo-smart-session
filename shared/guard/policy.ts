@@ -174,6 +174,15 @@ export const StateSchema = z.object({
   workspaceLabelNames: z.record(z.string(), z.string()).optional(),
 });
 export type State = z.infer<typeof StateSchema>;
+/**
+ * The pauses the app draws: the pending ones, without the engine's own bookkeeping. Finished holds are kept for 200, with
+ * their notification logs; the app never lists them, and a chat card reads its own (`settledRpc`).
+ */
+export function appPauses(pauses: readonly Pause[]): Pause[] {
+  return pauses.filter(isPending).map(({ notifications: _n, daemonIdentity: _d, followUp: _f, ...pause }) => ({
+    ...pause, turnId: null, ...(pause.suspension ? { suspension: { rootPid: pause.suspension.rootPid, processes: [] } } : {}),
+  }));
+}
 export const isPending = (pause: Pause) => ["pausing", "waiting", "resuming", "attention"].includes(pause.phase);
 export const protects = (policy: Policy, overrides: State["overrides"], id: string) => overrides[id] ?? policy.protectByDefault;
 

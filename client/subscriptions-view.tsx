@@ -1,7 +1,10 @@
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useRpc } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import { subscriptionsStatus } from "../shared/smart-session";
 import { formatDay, formatDuration, isInteresting } from "../shared/format";
 import { budgetLine, forecastWindow, formatMoment, paceLine, resetLine } from "../shared/forecast";
 import {
@@ -134,7 +137,16 @@ function Detail({ theme, title, empty, children }: { theme: Theme; title: string
  * (`ACCOUNT_SECTIONS`): the open session window's chart with its pace, earlier windows,
  * Extra usage and where the history comes from. A block with nothing yet says so.
  */
-function AccountDetails({ theme, account, now, compact, guardPct, stale, full }: { theme: Theme; account: Subscription; now: number; compact: boolean; guardPct: number | null; stale: boolean; full: boolean }) {
+function AccountDetails({ account, ...rest }: Omit<Parameters<typeof AccountDetailsBody>[0], "loading">) {
+  // The bundle's reading leaves the charts' data out; an open row reads its own account's (`small-replies`).
+  const inline = account.past !== undefined;
+  const read = useRpc(subscriptionsStatus);
+  const query = useQuery({ queryKey: ["smart-session", "subscription", account.id], queryFn: () => read({ accountId: account.id }), refetchInterval: 30_000, enabled: !inline });
+  const own = inline ? undefined : query.data?.accounts[0];
+  return <AccountDetailsBody {...rest} account={own ? { ...account, history: own.history, past: own.past } : account} loading={!inline && own === undefined && query.isPending} />;
+}
+
+function AccountDetailsBody({ loading, theme, account, now, compact, guardPct, stale, full }: { theme: Theme; account: Subscription; now: number; compact: boolean; guardPct: number | null; stale: boolean; full: boolean; loading: boolean }) {
   const c = theme.colors;
   const t = text(c);
   const has = accountSections(account);
@@ -151,7 +163,7 @@ function AccountDetails({ theme, account, now, compact, guardPct, stale, full }:
     {/* A plan with only a weekly limit has no session windows to show, rather than "none yet". */}
     {session === "none" ? <Detail theme={theme} title="Session windows" empty="This plan reports only a weekly limit, no 5-hour window" /> : <>
     <Detail theme={theme} title={has.chart && f !== null ? null : "This session window"} empty={!has.chart || f === null
-      ? (rolled ? "Reset since the last reading" : session === "not-started" ? "None open. The next one starts at first use" : "No readings of the open window yet") : null}>
+      ? (rolled ? "Reset since the last reading" : session === "not-started" ? "None open. The next one starts at first use" : loading ? "Loading…" : "No readings of the open window yet") : null}>
       {f ? <View style={{ gap: 6 }}>
         <WindowChart theme={theme} forecast={f} history={account.history ?? []} now={now} compact={compact} guardPct={guardPct} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 10, rowGap: 2 }}>
@@ -161,7 +173,7 @@ function AccountDetails({ theme, account, now, compact, guardPct, stale, full }:
         </View>
       </View> : null}
     </Detail>
-    <Detail theme={theme} title="Earlier session windows, last 14 days" empty={has.past ? null : "None recorded yet"}>
+    <Detail theme={theme} title="Earlier session windows, last 14 days" empty={has.past ? null : loading ? "Loading…" : "None recorded yet"}>
       <PastWindows theme={theme} past={account.past ?? []} now={now} compact={compact} />
     </Detail>
     </>}

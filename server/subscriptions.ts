@@ -13,7 +13,7 @@
 import { readAgents, withDaemon } from "./daemon.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { appendAccount, readAccounts, readUsage, type AccountSample } from "./store.ts";
-import { burnRatePctPerHour, segmentBlocks, thinPoints } from "../shared/blocks.ts";
+import { burnRatePctPerHour, finishedWindows, segmentBlocks, thinPoints } from "../shared/blocks.ts";
 import { accountOf, outUntil, type ZeroSubAccount, type ZeroSubReading, type ZeroSubSnapshot, type ZeroSubWindow } from "../shared/guard/zerosub.ts";
 import { STALE_AFTER_MS, poolForecast, subscriptionName, type Subscription, type SubscriptionWindow } from "../shared/subscriptions.ts";
 import { canonicalWindowId, effectiveAt, type UsageSample } from "../shared/usage.ts";
@@ -119,9 +119,7 @@ export function windowsFrom(samples: readonly UsageSample[], readAt: string | nu
   }));
   const session = open.get("five_hour");
   // The same finished windows `budget_status` gives the recorder's login, for every account.
-  const past = blocks
-    .filter((block) => block.windowId === "five_hour" && block !== session && Date.parse(block.firstSeenAt) >= now - HISTORY_MS)
-    .map((block) => ({ startAt: block.startAt, resetsAt: block.resetsAt, firstSeenAt: block.firstSeenAt, peakPct: block.peakPct }));
+  const past = finishedWindows(blocks, "five_hour").filter((block) => Date.parse(block.firstSeenAt) >= now - HISTORY_MS);
   return { windows, history: session ? thinPoints(session.points, 96) : [], past };
 }
 
@@ -213,6 +211,15 @@ export async function subscriptionsView(now = Date.now()): Promise<Subscriptions
   const view = buildView(snapshot, { recorded, accountRows, liveAgents }, now);
   cached = { at: now, view };
   return view;
+}
+
+/**
+ * What the app asks for (`small-replies`): every account without its chart data, which only an open row draws, or one
+ * account with it. A bare call, any other caller's, still gets everything.
+ */
+export function shownSubscriptions(view: SubscriptionsView, input: { brief?: boolean; accountId?: string }): SubscriptionsView {
+  if (input.accountId !== undefined) return { ...view, accounts: view.accounts.filter((account) => account.id === input.accountId), agents: {} };
+  return input.brief === true ? { ...view, accounts: view.accounts.map(({ history: _history, past: _past, ...account }) => account) } : view;
 }
 
 /**
