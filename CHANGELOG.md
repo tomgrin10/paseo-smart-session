@@ -2,6 +2,18 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.4 (2026-12-23)
+
+Publishing from another account works again in sessions with the claude-artifacts tools, and the app stays quick with hundreds of workspaces.
+
+- Reading, listing and publishing artifacts from another account works again in sessions where Claude Code offers the claude-artifacts tools. Those calls failed with "unexpected parameter mcp_call".
+- Reading Claude's artifact guide no longer starts a helper on your main account.
+- Reading one file or only the details of a page no longer counts as having seen the whole page, so a newer version isn't overwritten by mistake.
+- Updating a page's stylesheet, script or other extra file, or removing one, no longer fails when the page is published as your main account.
+- Creating or updating a page made from a type, such as slides or a design, no longer reports a failure after it worked.
+- The app stays quick with hundreds of workspaces: Smart Session now sends it only what is on screen, a few KB instead of hundreds every half minute.
+- A Codex account that isn't in use no longer fills its 14-day chart with thousands of empty session windows.
+
 ## 3.10.3 (2026-12-22)
 
 Publishing as your main account is locked down to the one thing it was asked to do, and updates fail less often.
