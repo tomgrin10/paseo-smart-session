@@ -30,7 +30,8 @@ export { createAgentUsage, readsUsage, type AgentUsage, type AgentUsageStore } f
 type Equals<T> = (left: T | null, right: T | null) => boolean;
 export interface HostStateHooks {
   useAgent<S>(agentId: string, selector: (agent: HostAgent) => S, equals?: Equals<S>): S | null;
-  useAgents(query?: { where?: (agent: HostAgent) => boolean }): readonly { readonly id: string }[];
+  /** Runs over every agent on every agent change: once per plugin, never per row (`row-costs-nothing`). */
+  useAgents(query: { groupBy: (agent: HostAgent) => readonly string[] }): readonly { readonly key: string; readonly items: readonly { readonly id: string }[] }[];
 }
 
 export interface ComposerPillItemProps {

@@ -1,0 +1,2 @@
+- The sidebar stays quick with many workspaces: the held and account badges no longer do work on every row each time any session changes.
+- A held session that moved to another workspace no longer shows its held badge on the old one too.

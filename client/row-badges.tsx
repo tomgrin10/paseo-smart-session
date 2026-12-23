@@ -2,24 +2,25 @@
  * Badges on a sidebar workspace row (Paseo 0.17.1+): the held badge, and with ZeroSub the account the
  * workspace's sessions run on. The words are `shared/guard/row-badge.ts`; this file only picks one
  * workspace's pauses and agents out of the bundle's existing reads (the guard status poll, the
- * subscriptions poll and the agent directory) and adds no poll of its own.
+ * subscriptions poll and the agents) and adds no poll of its own. The agents are read once for all rows,
+ * and a row draws again only when its own badge changed (`row-costs-nothing`, `client/row-store.tsx`).
  *
  * Feature-detected: an older Paseo has no `addWorkspaceRowBadgeItem` (and no `WorkspaceRowBadge`), so
  * nothing registers and the server keeps the held workspace label (`server/guard/labels.ts`).
  */
-import { useSyncExternalStore, type ComponentType } from "react";
+import { useMemo, useSyncExternalStore, type ComponentType } from "react";
 import * as ui from "@getpaseo/plugin/client/ui";
-import * as pluginClient from "@getpaseo/plugin/client";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 import { formatMoment } from "../shared/forecast.ts";
-import { isPending } from "../shared/guard/policy.ts";
+import { isPending, type Pause } from "../shared/guard/policy.ts";
 import { accountBadge, heldBadge, type RowBadgeView } from "../shared/guard/row-badge.ts";
 import { badgePauses } from "../shared/guard/attention.ts";
 import type { AgentDirectory } from "./agents.ts";
-import type { HostAgentState } from "./host-agents.ts";
+import type { HostAgent, HostAgentState } from "./host-agents.ts";
 import { guardSnapshot, subscribeGuard } from "./guard/status.ts";
-import { subscribeSubscriptions, subscriptionsSnapshot } from "./subscriptions.ts";
+import { createKeeper, createRowViews } from "./row-store.tsx";
+import { hasSubscriptions, subscribeSubscriptions, subscriptionsSnapshot } from "./subscriptions.ts";
 
 /** The item ids, also each item's toggle in the sidebar's Show menu. `check-bundles.mjs` pins them. */
 export const HELD_BADGE_ID = "held";
@@ -46,66 +47,102 @@ export function contributeRowBadges(client: PluginClientContext, agents: AgentDi
   if (typeof host.addWorkspaceRowBadgeItem !== "function" || Found === undefined) return [];
   const Badge: ComponentType<BadgeProps> = Found;
   const add = (item: RowBadgeItem) => host.addWorkspaceRowBadgeItem!(item);
-  const read = "hooks" in agents ? hostReader(agents) : directoryReader(agents);
 
-  function HeldBadge({ workspaceId }: { workspaceId: string }) {
-    const status = useSyncExternalStore(subscribeGuard, guardSnapshot, guardSnapshot);
-    const workspaceOf = read.useWorkspaceOf(workspaceId);
-    // Only holds this process governs, as on the pill: another governor draws its own.
-    if (status === null || status.governor !== "active") return null;
+  let placed: Placed = NOWHERE;
+  const sameView = (a: RowBadgeView, b: RowBadgeView) => a.label === b.label && a.tone === b.tone && a.accessibilityLabel === b.accessibilityLabel;
+
+  /** Holds the rows speak of: only those this process governs, as on the pill (another governor draws its own). */
+  function holds(): Pause[] {
+    const status = guardSnapshot();
+    if (status === null || status.governor !== "active") return [];
     // An `attention` hold Follow-up shows in Needs you is left to that row (`badgePauses`); without Follow-up `inbox` is empty.
-    const here = badgePauses(status.pauses, new Set(status.inbox ?? [])).filter((pause) => isPending(pause) && workspaceOf(pause.agentId, pause.workspaceId) === workspaceId);
+    return badgePauses(status.pauses, new Set(status.inbox ?? [])).filter(isPending);
+  }
+  const held = createRowViews<RowBadgeView>((workspaceId) => {
+    const here = holds().filter((pause) => (placed.workspaceOf.get(pause.agentId) ?? pause.workspaceId) === workspaceId);
     const now = Date.now();
-    const view = heldBadge(here, now, (iso) => formatMoment(iso, now));
-    return view === null ? null : <Badge icon="Pause" label={view.label} tone={view.tone} accessibilityLabel={view.accessibilityLabel} />;
-  }
+    return heldBadge(here, now, (iso) => formatMoment(iso, now));
+  }, sameView);
+  const account = createRowViews<RowBadgeView>((workspaceId) => accountBadge(subscriptionsSnapshot(), placed.open.get(workspaceId) ?? []), sameView);
 
-  function AccountBadge({ workspaceId }: { workspaceId: string }) {
-    const subs = useSyncExternalStore(subscribeSubscriptions, subscriptionsSnapshot, subscriptionsSnapshot);
-    const open = read.useOpenAgents(workspaceId);
-    const view = accountBadge(subs, open);
-    return view === null ? null : <Badge icon="UserRound" label={view.label} tone={view.tone} accessibilityLabel={view.accessibilityLabel} />;
-  }
+  const keeper = createKeeper<Placed>({
+    useReading: "hooks" in agents ? hostReading(agents) : directoryReading(agents),
+    // With nothing held and no accounts to name, no row has a badge: read no agents.
+    needed: () => holds().length > 0 || hasSubscriptions(subscriptionsSnapshot()),
+    publish(reading) {
+      placed = reading;
+      held.update();
+      account.update();
+    },
+    tick: () => held.update(),
+  });
+  const offGuard = subscribeGuard(() => { keeper.update(); held.update(); });
+  const offSubscriptions = subscribeSubscriptions(() => { keeper.update(); account.update(); });
+
+  const badge = (views: typeof held, icon: string): ComponentType<{ workspaceId: string }> => function PlacedBadge({ workspaceId }) {
+    const view = views.useView(workspaceId);
+    return (
+      <>
+        <keeper.Slot />
+        {view === null ? null : <Badge icon={icon} label={view.label} tone={view.tone} accessibilityLabel={view.accessibilityLabel} />}
+      </>
+    );
+  };
 
   return [
-    add({ id: HELD_BADGE_ID, title: "Held sessions", icon: "Pause", Component: HeldBadge }),
-    add({ id: ACCOUNT_BADGE_ID, title: "Accounts", icon: "UserRound", Component: AccountBadge }),
+    add({ id: HELD_BADGE_ID, title: "Held sessions", icon: "Pause", Component: badge(held, "Pause") }),
+    add({ id: ACCOUNT_BADGE_ID, title: "Accounts", icon: "UserRound", Component: badge(account, "UserRound") }),
+    offGuard,
+    offSubscriptions,
   ];
 }
 
-/** Which workspace an agent is in, and a workspace's open agents: what both badges need of the agents. */
-interface BadgeAgents {
-  /** Returns `workspaceOf(agentId, fallback)`; `fallback` answers for an agent the source doesn't know. */
-  useWorkspaceOf(workspaceId: string): (agentId: string, fallback?: string) => string | undefined;
-  useOpenAgents(workspaceId: string): string[];
+/** Where the agents are: what both badges need of them. */
+interface Placed {
+  workspaceOf: ReadonlyMap<string, string>;
+  /** Each workspace's open agents. */
+  open: ReadonlyMap<string, readonly string[]>;
 }
+const NOWHERE: Placed = { workspaceOf: new Map(), open: new Map() };
 
 /** Older hosts: this bundle's own agent directory (`client/agents.ts`). */
-function directoryReader(agents: AgentDirectory): BadgeAgents {
-  const useDirectory = () => useSyncExternalStore(agents.subscribe, agents.version, agents.version);
-  return {
-    useWorkspaceOf() {
-      useDirectory();
-      return (agentId, fallback) => agents.current().get(agentId)?.workspaceId ?? fallback;
-    },
-    useOpenAgents(workspaceId) {
-      useDirectory();
-      return [...agents.current()].filter(([, agent]) => agent.workspaceId === workspaceId && !agent.closed).map(([id]) => id);
-    },
+function directoryReading(agents: AgentDirectory): () => Placed {
+  return function useDirectory() {
+    const version = useSyncExternalStore(agents.subscribe, agents.version, agents.version);
+    return useMemo(() => {
+      const workspaceOf = new Map<string, string>();
+      const open = new Map<string, string[]>();
+      for (const [id, agent] of agents.current()) {
+        workspaceOf.set(id, agent.workspaceId);
+        if (agent.closed) continue;
+        const list = open.get(agent.workspaceId);
+        if (list === undefined) open.set(agent.workspaceId, [id]);
+        else list.push(id);
+      }
+      return { workspaceOf, open };
+    }, [version]);
   };
 }
 
-/** Paseo 0.20+: the host's own agents, one row's worth at a time; nothing listed by this bundle. */
-function hostReader(state: HostAgentState): BadgeAgents {
-  const source = () => (pluginClient as unknown as { usePluginClientStateSource?: () => { getAgent(id: string): { workspaceId: string } | null } | null }).usePluginClientStateSource?.() ?? null;
-  return {
-    useWorkspaceOf(workspaceId) {
-      const here = new Set(state.hooks.useAgents({ where: (agent) => agent.workspaceId === workspaceId }).map((ref) => ref.id));
-      const known = source();
-      return (agentId, fallback) => (here.has(agentId) ? workspaceId : known?.getAgent(agentId)?.workspaceId ?? fallback);
-    },
-    useOpenAgents(workspaceId) {
-      return state.hooks.useAgents({ where: (agent) => agent.workspaceId === workspaceId && agent.status !== "closed" }).map((ref) => ref.id);
-    },
+const ALL = "all:";
+const OPEN = "open:";
+
+/**
+ * Paseo 0.20+: the host's own agents, by workspace, in one grouped read; nothing listed by this bundle. The host keeps
+ * the same groups until an agent opens, closes, moves or goes, so a session at work changes nothing here.
+ */
+function hostReading(state: HostAgentState): () => Placed {
+  const groupBy = (agent: HostAgent) => agent.status === "closed" ? [ALL + agent.workspaceId] : [ALL + agent.workspaceId, OPEN + agent.workspaceId];
+  return function useHostAgents() {
+    const groups = state.hooks.useAgents({ groupBy });
+    return useMemo(() => {
+      const workspaceOf = new Map<string, string>();
+      const open = new Map<string, readonly string[]>();
+      for (const { key, items } of groups) {
+        if (key.startsWith(OPEN)) open.set(key.slice(OPEN.length), items.map((ref) => ref.id));
+        else for (const ref of items) workspaceOf.set(ref.id, key.slice(ALL.length));
+      }
+      return { workspaceOf, open };
+    }, [groups]);
   };
 }
