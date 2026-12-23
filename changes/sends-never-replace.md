@@ -1,0 +1,2 @@
+- A `/compact`, a continuation or a bug report no longer cuts off a turn that is just starting, so your message always arrives. Needs Paseo 0.18.2 or newer.
+- After Paseo restarts, an agent that was waiting on a background job is told which jobs died and carries on.

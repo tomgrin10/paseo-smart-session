@@ -23,6 +23,7 @@ import {
 } from "../shared/governor.ts";
 import { claimContinuation, readClaim, releaseClaim } from "./hooklib/continuation.mjs";
 import { compactedAfter, queue } from "./compaction-queue.ts";
+import { randomUUID } from "node:crypto";
 import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
 import { readSettings } from "./settings.ts";
 import { dueTurnEnds, queueIdleCompactions } from "./idle-compact.ts";
@@ -32,7 +33,10 @@ import { IDLE_MARGIN_MS, IDLE_SKIPPED } from "../shared/idle-compact.ts";
 export interface TickIo<C> {
   withDaemon<T>(work: (client: C) => Promise<T>): Promise<T>;
   readAgents(client: C): Promise<AgentRow[]>;
-  sendToAgent(client: C, agentId: string, text: string, options?: { steer?: boolean }): Promise<void>;
+  /** Resolves true when the message was queued (Paseo 0.18.2+), so it may still be waiting behind a turn. */
+  sendToAgent(client: C, agentId: string, text: string, options?: { steer?: boolean; messageId?: string }): Promise<boolean | void>;
+  /** Takes a queued message back; true only when it was still waiting, so the agent never got it. */
+  withdraw?(client: C, agentId: string, messageId: string): Promise<boolean>;
   /** The daemon's `server_info.version`, or null; decides whether the continuation can go right behind the /compact. */
   daemonVersion?(client: C): string | null;
 }
@@ -58,8 +62,18 @@ const grading = new Map<
     deliveredAt: string;
     preTokens: number | null;
     until: number;
+    /** Set when Paseo queued it: a person's turn may have started first, and it waits behind that one. */
+    queued?: { compactId: string; continuationId: string };
   }
 >();
+
+/**
+ * How often one request may be taken back from Paseo's queue. A `/compact` waits there only when a turn started in the
+ * moment before it, or when Paseo couldn't start it; the second would otherwise go round for ever.
+ */
+const TAKE_BACK_LIMIT = 5;
+const takenBack = new Map<string, number>();
+const NEVER_STARTED = "Paseo never started the /compact.";
 
 export async function flush<C>(io: TickIo<C>): Promise<void> {
   const settings = await readSettings();
@@ -89,6 +103,11 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
         // session's own PostCompact hook says otherwise. Either way this decides it for good.
         grading.delete(agentId);
         await settleUnlanded(watch.requestId);
+        continue;
+      }
+      // Still waiting in Paseo's queue a tick later: it goes back to ours, which checks again before it sends.
+      if (watch.queued !== undefined && await takeBack(io, client, agentId, watch.requestId, watch.queued)) {
+        grading.delete(agentId);
         continue;
       }
       // Claude Code cancelled it: a message replaced the /compact turn, or a Stop. The session's hook says so
@@ -164,7 +183,7 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
         if (ran !== null || (agent.usedTokens !== null && landed(item.preTokens, agent.usedTokens))) {
           const at = ran ?? new Date().toISOString();
           await queue.update(item.id, { state: "sent", settledAt: at, confirmedAt: at, postTokens: agent.usedTokens });
-          console.log(`[smart-session] ${item.agentId.slice(0, 8)}'s /compact from before the restart had landed; not sent again`);
+          console.log(`[smart-session] ${item.agentId.slice(0, 8)} has compacted since it asked; its /compact is not sent again`);
           continue;
         }
       }
@@ -173,7 +192,8 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       // Before the send: one that throws may still have arrived.
       sentTo.add(item.agentId);
       try {
-        await io.sendToAgent(client, item.agentId, compactionInstructions(claimed ?? item));
+        const queued = { compactId: randomUUID(), continuationId: randomUUID() };
+        const waits = await io.sendToAgent(client, item.agentId, compactionInstructions(claimed ?? item), { messageId: queued.compactId }) === true;
         const deliveredAt = new Date().toISOString();
         const sent = await queue.update(item.id, { state: "sent", settledAt: deliveredAt });
         grading.set(item.agentId, {
@@ -181,9 +201,10 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
           deliveredAt,
           preTokens: agent.usedTokens,
           until: Date.now() + GRADE_WINDOW_MS,
+          ...(waits ? { queued } : {}),
         });
         console.log(`[smart-session] compacted ${item.agentId.slice(0, 8)} (${item.reason})`);
-        if (queues) await queueContinuation(io, client, sent ?? item);
+        if (queues || waits) await queueContinuation(io, client, sent ?? item, queued.continuationId);
       } catch (error) {
         await queue.update(item.id, {
           state: "failed",
@@ -284,17 +305,44 @@ async function continueOwed<C>(io: TickIo<C>, client: C, agents: Map<string, Age
  * reads right whether or not the compaction lands (`queuedResumeInstructions`). Only queue rows reach here, so a
  * `/compact` a person typed is still followed by nothing.
  */
-async function queueContinuation<C>(io: TickIo<C>, client: C, item: CompactionRequest): Promise<void> {
+async function queueContinuation<C>(io: TickIo<C>, client: C, item: CompactionRequest, messageId: string): Promise<void> {
   const continuation = queuedContinuationInstructions(item);
   if (continuation === null || !claimContinuation(item.id, "queued")) return;
-  await sendContinuation(io, client, item, continuation, "queued");
+  await sendContinuation(io, client, item, continuation, "queued", messageId);
+}
+
+/**
+ * Invariant (`queued-compact-taken-back`): a `/compact` never waits in Paseo's queue, where nothing checks it again.
+ * It is queued so it can't replace a turn (`sends-never-replace`); when a person's turn got there first, the next tick
+ * takes it and its continuation back and the request is pending again, so it goes out at the next idle moment, or not
+ * at all when the session was compacted meanwhile. Withdrawn first and its continuation after: once the `/compact` is
+ * starting, neither moves. True when it was taken back.
+ */
+async function takeBack<C>(io: TickIo<C>, client: C, agentId: string, requestId: string, queued: { compactId: string; continuationId: string }): Promise<boolean> {
+  const withdraw = async (messageId: string) => await io.withdraw?.(client, agentId, messageId) === true;
+  if (!await withdraw(queued.compactId)) return false;
+  const times = (takenBack.get(requestId) ?? 0) + 1;
+  takenBack.set(requestId, times);
+  const item = (await queue.list()).find((candidate) => candidate.id === requestId);
+  if (item === undefined) return true;
+  // One that already left is the agent's: it stays recorded as queued, and no second one follows.
+  const alone = item.resumedVia !== "queued" || await withdraw(queued.continuationId);
+  if (alone && item.resumedVia === "queued") releaseClaim(requestId);
+  if (times > TAKE_BACK_LIMIT) {
+    await queue.update(requestId, { state: "failed", error: NEVER_STARTED, settledAt: new Date().toISOString() });
+    console.log(`[smart-session] ${agentId.slice(0, 8)}'s /compact never started; given up after ${TAKE_BACK_LIMIT} tries`);
+    return true;
+  }
+  await queue.update(requestId, { state: "pending", settledAt: null, recoveredAt: new Date().toISOString(), ...(alone ? { resumedAt: null, resumedVia: null } : {}) });
+  console.log(`[smart-session] ${agentId.slice(0, 8)}'s /compact was still waiting behind a turn; taken back until that ends`);
+  return true;
 }
 
 /** The continuation's one send, for both routes. A failed send is never retried from here; the next prompt may carry it. */
-async function sendContinuation<C>(io: TickIo<C>, client: C, item: CompactionRequest, text: string, via: "sent" | "queued"): Promise<void> {
+async function sendContinuation<C>(io: TickIo<C>, client: C, item: CompactionRequest, text: string, via: "sent" | "queued", messageId?: string): Promise<void> {
   const who = item.agentId.slice(0, 8);
   try {
-    await io.sendToAgent(client, item.agentId, text, via === "queued" ? { steer: true } : undefined);
+    await io.sendToAgent(client, item.agentId, text, via === "queued" ? { steer: true, messageId } : undefined);
     await queue.update(item.id, { resumedAt: new Date().toISOString(), resumedVia: via });
     console.log(via === "queued" ? `[smart-session] queued ${who}'s continuation behind its /compact` : `[smart-session] sent ${who} its continuation after compacting`);
   } catch (error) {
@@ -345,5 +393,6 @@ async function settleUnlanded(requestId: string): Promise<void> {
 /** Forgets what this process watched, on teardown (and between tests). */
 export function resetTick(): void {
   grading.clear();
+  takenBack.clear();
   sendFailed.clear();
 }

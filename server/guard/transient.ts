@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Connect } from "./client.ts";
+import { guardSend, type Connect } from "./client.ts";
 import type { Agent } from "../../shared/guard/policy.ts";
 import { classifyTransient, transientBackoff, TRANSIENT_CONTINUATION, TRANSIENT_SPACING_MS, type TransientClass } from "../../shared/guard/transient.ts";
 
@@ -108,7 +108,7 @@ export class TransientRecovery {
           incident.tries++; incident.due = null; incident.awaitingStart = true;
           this.nextSendAt = this.now() + TRANSIENT_SPACING_MS;
           try {
-            await client.sendMessage(agentId, TRANSIENT_CONTINUATION, { messageId: `transient-${incident.id}-${incident.tries}`, activeTurnBehavior: "steer" });
+            await guardSend(client, agentId, TRANSIENT_CONTINUATION, `transient-${incident.id}-${incident.tries}`);
             this.trace(agentId, incident, "sent");
           } catch {
             this.incidents.delete(agentId); this.turns.delete(agentId);

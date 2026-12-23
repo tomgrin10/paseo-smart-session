@@ -18,7 +18,7 @@ import { scanSpend } from "./backfill.ts";
 import { listReports } from "./builtin-usage.ts";
 
 import { forgetAccountUse, logAccountUse } from "./account-log.ts";
-import { readAgents, readProviderUsage, withDaemon, type AgentRow } from "./daemon.ts";
+import { readAgents, readProviderUsage, sendToAgent, withDaemon, type AgentRow } from "./daemon.ts";
 import { forgetWindowUsage, updateWindowUsage } from "./window-usage.ts";
 import { placementKey } from "../shared/account-log.ts";
 import { queueLastResort } from "./last-resort.ts";
@@ -259,7 +259,7 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
       movesEnabled: async () => (await readSettings()).wakeAfterMoves,
       held: heldAgents,
       tail: (agentId) => client.fetchAgentTimeline(agentId, { direction: "tail", limit: SILENT_TAIL, projection: "canonical" }),
-      send: async (agentId, text) => { await client.sendMessage(agentId, text); },
+      send: async (agentId, text) => { await sendToAgent(client, agentId, text, { steer: true }); },
       log: (line) => console.log(`[smart-session] ${line}`),
     }, Date.now(), moves);
     for (const agent of agents) {

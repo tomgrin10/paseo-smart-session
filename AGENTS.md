@@ -404,11 +404,25 @@
   it. Root cause it fixes (2026-11-23): landing was checked only while the agent was idle, within 5 minutes of
   delivery; a person's message right after the compaction kept it busy, the watch ran out, `settleUnlanded`
   confirmed it from the hook's record and the continuation was never sent (`continuation.test.ts`).
+- **Invariant (`sends-never-replace`): nothing Smart Session sends an agent replaces a turn that is starting or
+  running.** Every send in `server/` goes through `sendQueued` (`server/send-queued.ts`): Smart Compact's two, Session
+  Guard's (`guardSend`), the silent-jobs and moved-work messages and a bug report. It sends `activeTurnBehavior: "queue"`,
+  which starts at once on an idle agent, else waits for the turn to end, in order, a slash command alone. A sender that
+  isn't an agent may queue from Paseo 0.18.2; before that the host refuses before delivering anything, and only on that
+  refusal (`refusesQueue`) it goes out the older way: `steer` for text, nothing for `/compact`, which can't be steered.
+  Any other error is never sent again. publish-as talks only to the helper it created and is the one exception. Root
+  cause it fixes (2026-12-23): a plain send is Paseo's `interrupt`; the `/compact` arrived while the turn a person's
+  first message started was still starting, replaced it, and the message was lost. Tests: `sends-never-replace.test.ts`.
+- **Invariant (`queued-compact-taken-back`): a `/compact` never waits in Paseo's queue, where nothing checks it again.**
+  When a turn got there first, the next tick withdraws it and then its continuation (`takeBack`), and the request is
+  `pending` again with `recoveredAt`: it goes out at the next idle moment, or is settled unsent when the session was
+  compacted meanwhile. One that is starting can't be withdrawn and is left alone. After `TAKE_BACK_LIMIT` it fails.
+  Its continuation is queued too: a steer behind a queued `/compact` releases the whole queue and replaces the turn.
 - **Invariant (`queued-continuation`): on a daemon that holds a steered message through a compaction, the continuation
   goes right behind the `/compact`, once, and never as a second one.** Paseo 0.17.0+ (`queuesContinuation`, from
   `server_info.version`; unknown, a 0.17.0 prerelease or older keeps the idle route exactly) holds a steer until a
   running `/compact` ends (`RESEARCH.md` §3.6.1). In the tick that delivers the `/compact`, the governor claims the
-  continuation (`queued`) and sends it with `activeTurnBehavior: "steer"` (never without it: Paseo sends a plugin's
+  continuation (`queued`) and sends it queued, or before 0.18.2 with `activeTurnBehavior: "steer"` (never without either: Paseo sends a plugin's
   plain message as `interrupt`, which cancels the compaction). It is the same second message, through the same send
   (`sendContinuation`). It is written before anyone knows whether the compaction lands, so its default text reads right
   either way (`queuedResumeInstructions`); the agent's own text goes as is. The claim keeps the idle route and the prompt
@@ -526,7 +540,7 @@
   closes the Claude process on every session reopen (the first prompt after a plugin reload, any refresh such as a
   ZeroSub account move), and that kills its `run_in_background` shells and Monitors (`RESEARCH.md` §3.7). Claude Code's
   "killed" notice dies with the process; the next one says "didn't finish before the previous session ended" once.
-  `hooks/killed-jobs.mjs` reads that notice and, on `UserPromptSubmit` (`detached.mjs`) or `Stop` (`ask-compact.mjs`,
+  `server/hooklib/killed-jobs.mjs` reads that notice and, on `UserPromptSubmit` (`detached.mjs`) or `Stop` (`ask-compact.mjs`,
   before its background-tasks check, as `additionalContext` so the turn goes on), names each job not started again since,
   once per job (latch `killed-jobs/<agentId>.json`), with "rerun it now or report why not". `Stop` therefore rides any
   feature, not only Smart Compact. A refresh with no prompt fires no hook at all; that gap is closed only by not
@@ -618,7 +632,7 @@
   (`cancelAgent`), suspends and resumes provider process trees with `SIGSTOP`/`SIGCONT` on Linux, and
   sends the configured continuation after a confirmed reset, the **Resume now** message a person
   asked for, a short continuation after a confirmed transient API failure of an observed working
-  turn, and one continuation to an idle session whose background agents a daemon restart stopped
+  turn, and one continuation to an idle session whose background agents or jobs a daemon restart stopped
   (`background-restart`). It never compacts, never retries an unconfirmed send,
   and never sends into a session whose user message or turn changed.
 - **Invariant: while a protected session's account is at or over the pause threshold, no turn runs
@@ -638,12 +652,14 @@
 - A shared-resource run marked by `HARNESS_SLOT_HELD` or a `harness-slot` ancestor,
   including descendants that clear the marker, must stay runnable during a quota pause so it
   can finish and release its lock. Never journal excluded workers as suspended or resume them.
-- **Invariant (`background-restart`): a daemon restart never strands an idle session's background agents.** Paseo's
+- **Invariant (`background-restart`): a daemon restart never strands an idle session's background agents or jobs.** Paseo's
   `agents.resumeOnStartup` resumes only sessions whose turn was running, so a session that launched background agents
   and went idle sat stopped after an out-of-memory restart until a person noticed (2026-12, 17 hours). With
   `retryTransientErrors` on, each guard pass (`server/guard/background-restart.ts`) notes idle sessions with running
-  provider subagents in `session-guard/background-restart.json` with the daemon identity; the first pass under a new
-  identity sends `BACKGROUND_RESTART_TEXT` once to each one noted within `BACKGROUND_RECENT_MS` (10 min) whose last
+  provider subagents or background jobs (`listAgentBackgroundWork`, read only while `backgroundWork` counts any; ids
+  starting `heartbeat:` or `daemon:` are Paseo's own and come back with it, so they never count) in
+  `session-guard/background-restart.json` with the daemon identity; the first pass under a new
+  identity sends `backgroundRestartText`, which names each one that died, once to each one noted within `BACKGROUND_RECENT_MS` (10 min) whose last
   user message, provider and archive state are unchanged, with no pending permission and no hold. Journaled before
   sending, so a crash mid-send never sends twice. A close with no new identity (the idle collector) never sends, and a
   session seen running is dropped (resumeOnStartup's). Tests: `background-restart.test.ts`, and the wiring in

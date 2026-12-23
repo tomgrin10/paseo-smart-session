@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Connect, GuardClient } from "./client.ts";
+import { guardSend, type Connect, type GuardClient } from "./client.ts";
 import type { Store } from "./store.ts";
 import type { ProcessControl } from "./processes.ts";
 import type { PublishTimeline } from "./timeline.ts";
@@ -592,7 +592,7 @@ export class Engine {
         }
         if (needsMessage) {
           try {
-            await client.sendMessage(agentId, "You explicitly chose Resume now while Session Guard was waiting for the provider's session quota to reset. Continue the unfinished task in this conversation. Inspect interrupted operations before retrying. The provider may still reject requests until the quota resets. If the task is already complete, do not repeat it.", { messageId: pause.id, activeTurnBehavior: "steer" });
+            await guardSend(client, agentId, "You explicitly chose Resume now while Session Guard was waiting for the provider's session quota to reset. Continue the unfinished task in this conversation. Inspect interrupted operations before retrying. The provider may still reject requests until the quota resets. If the task is already complete, do not repeat it.", pause.id);
           } catch {
             pause.phase = "attention";
             pause.note = "Manual continuation could not be confirmed. Check the session before sending another message.";
@@ -1015,7 +1015,7 @@ export class Engine {
           // Say what ended the hold: a move to another account, or the reset (seam D).
           const now = accounts?.accountId(pause.agentId, pause.provider) ?? null;
           const moved = !!pause.accountId && now !== null && now !== pause.accountId;
-          await client.sendMessage(pause.agentId, continuationText(policy, moved, moved ? pause.stoppedJobs ?? [] : [], pause.heldMessages ?? 0), { messageId: pause.id, activeTurnBehavior: "steer" });
+          await guardSend(client, pause.agentId, continuationText(policy, moved, moved ? pause.stoppedJobs ?? [] : [], pause.heldMessages ?? 0), pause.id);
           pause.phase = "resumed"; pause.settledAt = new Date(this.now()).toISOString(); pause.note = null;
           this.settle(pause, "sent", moved ? "moved" : "reset");
           this.nextResumeAt = this.now() + policy.resumeSpacingSeconds * 1000;
