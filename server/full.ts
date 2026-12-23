@@ -15,33 +15,46 @@
  * that arrived meanwhile is not lost. Their texts wait in `resend/<rowId>.json` until they went, then are deleted.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { AgentRow, DaemonClient } from "./daemon.ts";
 import { HELPER_LABEL } from "../shared/publish-as.ts";
-import { FULL_LIMIT, FULL_REASON, FULL_WINDOW_MS, fullFailure, conversationFull, compactOutcome, handlesProvider, planFull, resendFailure, resentText, type FullPlan, type Refused, type TimelineEntry } from "../shared/full.ts";
-import type { CompactionRequest } from "../shared/governor.ts";
+import { FULL_LIMIT, FULL_REASON, FULL_WINDOW_MS, fullFailure, conversationFull, compactOutcome, freedSince, handlesProvider, planFull, resendFailure, resentText, type FullPlan, type Refused, type TimelineEntry } from "../shared/full.ts";
+import { LOST_CAP_MS, type CompactionRequest } from "../shared/governor.ts";
 import { queue } from "./compaction-queue.ts";
 import { heldAgents } from "./idle-compact.ts";
 import { sendQueued } from "./send-queued.ts";
 import { readSettings, statePathFor, stateWrittenAt } from "./settings.ts";
 import { dataDir } from "./store.ts";
+import type { PluginCallResult } from "./call-plugin/index.ts";
 import { followUpCaller } from "./unmapped-items.ts";
 
 /** How much of the timeline is read. A full conversation refuses at once, so what it owes is at the very end. */
 const TAIL = 200;
 /** The minute pass looks only at failures this recent: an old one is history, not somebody waiting. */
 const RECENT_MS = 60 * 60_000;
+/** One slow agent must not hold up the others' compactions. */
+const READ_MS = 15_000;
+/** Refused texts nobody could send are not kept longer than this. */
+const STASH_MS = 24 * 60 * 60_000;
 
 async function tail(client: DaemonClient, agentId: string): Promise<readonly TimelineEntry[]> {
-  const answer = (await client.fetchAgentTimeline(agentId, { direction: "tail", limit: TAIL, projection: "canonical" })) as { entries?: readonly TimelineEntry[] };
-  return answer.entries ?? [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("the timeline took too long to read")), READ_MS); });
+  try {
+    const answer = (await Promise.race([client.fetchAgentTimeline(agentId, { direction: "tail", limit: TAIL, projection: "canonical" }), late])) as { entries?: readonly TimelineEntry[] };
+    return answer.entries ?? [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const readPlan = async (client: DaemonClient, agentId: string): Promise<FullPlan> => planFull(await tail(client, agentId), Date.now() - RECENT_MS);
 
 export const readCompactOutcome = async (client: DaemonClient, agentId: string, since: number) => compactOutcome(await tail(client, agentId), since);
+
+export const readFreed = async (client: DaemonClient, agentId: string, since: number) => freedSince(await tail(client, agentId), since);
 
 const stashPath = (rowId: string) => join(dataDir(), "resend", `${rowId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
 
@@ -53,9 +66,20 @@ function stash(rowId: string, messages: readonly Refused[]): void {
 
 function stashed(rowId: string): Refused[] {
   try {
-    return JSON.parse(readFileSync(stashPath(rowId), "utf8")) as Refused[];
+    const kept = JSON.parse(readFileSync(stashPath(rowId), "utf8")) as Refused[];
+    return Array.isArray(kept) ? kept : [];
   } catch {
     return [];
+  }
+}
+
+/** Deletes texts left behind by a row that never came to sending them. */
+function sweepStashes(now: number): void {
+  let names: string[] = [];
+  try { names = readdirSync(join(dataDir(), "resend")); } catch { return; }
+  for (const name of names) {
+    const path = join(dataDir(), "resend", name);
+    try { if (now - statSync(path).mtimeMs > STASH_MS) rmSync(path, { force: true }); } catch { /* gone meanwhile */ }
   }
 }
 
@@ -104,7 +128,8 @@ export async function recoverFull(client: DaemonClient, agent: AgentRow, now = D
     if (tries.length >= FULL_LIMIT) {
       // Already said so: once is enough.
       if (tries.at(-1)?.state === "failed") return null;
-      const { request } = await queue.add({ agentId: agent.id, reason: FULL_REASON, statePath: null, continueAfterCompaction: false, continuationMessage: null, origin: "full" });
+      const { request } = await queue.add({ agentId: agent.id, reason: FULL_REASON, statePath: null, continueAfterCompaction: false, continuationMessage: null, origin: "full", resend: owed.map((message) => message.id) });
+      stash(request.id, owed);
       return await failFull(request, `it filled up again after ${tries.length} compactions in an hour`);
     }
     const { request } = await queue.add({
@@ -127,9 +152,14 @@ export async function recoverFull(client: DaemonClient, agent: AgentRow, now = D
 /** The minute pass: a failed turn whose event was missed (a reload, a hold that ended since). */
 export async function observeFull(client: DaemonClient, agents: readonly AgentRow[], now = Date.now()): Promise<number> {
   let found = 0;
+  sweepStashes(now);
   for (const agent of agents) {
     if (agent.status !== "error" || !conversationFull(agent.lastError) || now - Date.parse(agent.updatedAt ?? "") > RECENT_MS) continue;
-    if (await recoverFull(client, agent, now) !== null) found += 1;
+    try {
+      if (await recoverFull(client, agent, now) !== null) found += 1;
+    } catch (error) {
+      console.error(`[smart-session] could not look at ${agent.id.slice(0, 8)}'s full conversation; trying again in a minute`, String(error));
+    }
   }
   return found;
 }
@@ -143,27 +173,71 @@ export async function sayInChat(agentId: string, id: string, text: string): Prom
 }
 
 /**
- * A full conversation that could not be freed. Follow-up shows the row's error on its card; the chat says it only where
- * Follow-up is not there to, so the person hears it once.
+ * A full conversation that could not be freed. A Follow-up that has a card for it shows the row's error there; anywhere
+ * else the chat says it, so the person hears it once. The refused messages are kept: a later `/compact` may work.
  */
 export async function failFull(row: CompactionRequest, why: string): Promise<CompactionRequest | null> {
   const text = fullFailure(why);
   const told = (await queue.list()).some((other) => other.id !== row.id && other.agentId === row.agentId && other.origin === "full" && other.state === "failed" && Date.now() - Date.parse(other.settledAt ?? other.createdAt) < FULL_WINDOW_MS);
-  stash(row.id, []);
   const failed = await queue.update(row.id, { state: "failed", error: text, settledAt: new Date().toISOString() });
   console.log(`[smart-session] ${row.agentId.slice(0, 8)}'s full conversation could not be compacted: ${why}`);
   if (!told) await sayUnlessFollowUp(row, text);
   return failed;
 }
 
+/** How Follow-up is asked; a test's stand-in. */
+export const followUp: { ask: (agentId: string) => Promise<PluginCallResult> } = { ask: (agentId) => followUpCaller("follow-up", "follow.full-conversation", { agentId }) };
+
+/**
+ * What Follow-up says about this agent's full conversation, or null when it can't be asked. `card`: it shows a failed row.
+ * `compactIds`: the `/compact` messages it sent itself, on its disk before each went out. No Follow-up, or one from before
+ * the call, has neither.
+ */
+async function followUpFull(agentId: string): Promise<{ card: boolean; compactIds: readonly string[] } | null> {
+  const answer = await followUp.ask(agentId).catch(() => null);
+  if (answer === null || answer.status === "unknown") return null;
+  const says = answer.status === "ok" ? (answer.value as { card?: unknown; compactIds?: unknown } | null) : null;
+  return { card: says?.card === true, compactIds: Array.isArray(says?.compactIds) ? says.compactIds.filter((id): id is string => typeof id === "string") : [] };
+}
+
 async function sayUnlessFollowUp(row: CompactionRequest, text: string): Promise<void> {
-  const followUp = await followUpCaller("follow-up", "follow.agent-status", { agentId: row.agentId }).catch(() => null);
-  if (followUp?.status === "absent") await sayInChat(row.agentId, `smart-session-full-${row.id}`, text);
+  if ((await followUpFull(row.agentId))?.card !== true) await sayInChat(row.agentId, `smart-session-full-${row.id}`, text);
+}
+
+/** How long a Follow-up that can't be asked is asked again, before the person is told that the messages did not go out. */
+const ASK_MS = 60 * 60_000;
+
+/** A failed row whose refused messages are still kept: the agent's newest, for as long as a dropped request would wait. */
+export const failedOwing = (rows: readonly CompactionRequest[], now = Date.now()): CompactionRequest[] => rows.filter((row, i) =>
+  row.origin === "full" && row.state === "failed" && row.confirmedAt === null && row.resentAt === undefined && (row.resend?.length ?? 0) > 0
+  && now - Date.parse(row.settledAt ?? row.createdAt) < LOST_CAP_MS && !rows.slice(i + 1).some((later) => later.agentId === row.agentId && later.origin === "full"));
+
+/**
+ * After ours failed, somebody's `/compact` worked: the messages it had refused go out now, like after ours. Not when
+ * Follow-up sent that `/compact`, since it sends them itself. True when the row is settled.
+ */
+export async function settleFailed(row: CompactionRequest, freed: { at: string; by: string | null; texts: readonly string[] }): Promise<boolean> {
+  const says = await followUpFull(row.agentId);
+  if (says === null) {
+    // Whose /compact it was can't be known: sending them could send them twice.
+    if (Date.now() - Date.parse(freed.at) < ASK_MS) return false;
+    await queue.update(row.id, { confirmedAt: freed.at });
+    await failResend(row);
+    return true;
+  }
+  const theirs = freed.by !== null && says.compactIds.includes(freed.by);
+  const kept = stashed(row.id);
+  // Without its texts, the ids stay on the row, and `resend` says that they could not go out.
+  const owed = theirs ? [] : kept.filter((message) => !freed.texts.includes(message.text));
+  const lost = !theirs && kept.length < (row.resend?.length ?? 0);
+  if (!lost) stash(row.id, owed);
+  await queue.update(row.id, { state: "sent", error: null, confirmedAt: freed.at, continueAfterCompaction: false, ...(lost ? {} : { resend: owed.map((message) => message.id) }) });
+  return true;
 }
 
 /** Compacted, but the refused messages could not be sent again for hours: said, never silently lost. */
-export async function failResend(row: CompactionRequest): Promise<void> {
-  const text = resendFailure(row.resend?.length ?? 0);
+export async function failResend(row: CompactionRequest, count = row.resend?.length ?? 0): Promise<void> {
+  const text = resendFailure(count);
   stash(row.id, []);
   await queue.update(row.id, { state: "failed", error: text });
   console.warn(`[smart-session] ${row.agentId.slice(0, 8)} was compacted, but the messages it had refused could not be sent again`);
@@ -179,7 +253,8 @@ export const owesResend = (row: CompactionRequest): boolean => row.origin === "f
  * between two sends repeats none and loses none.
  */
 export async function resend(client: DaemonClient, row: CompactionRequest): Promise<void> {
-  for (const message of stashed(row.id)) {
+  const messages = stashed(row.id);
+  for (const message of messages) {
     await sendQueued((activeTurnBehavior) => client.sendMessage(row.agentId, resentText(message), {
       messageId: `smart-session-resend-${row.id}-${message.id}`,
       ...(activeTurnBehavior === undefined ? {} : { activeTurnBehavior }),
@@ -187,6 +262,9 @@ export async function resend(client: DaemonClient, row: CompactionRequest): Prom
       ...(message.fromServer === null ? {} : { sourceAgentServerId: message.fromServer }),
     }), "steer");
   }
+  // A lost or damaged file is not "sent": what is missing is said.
+  const missing = (row.resend?.length ?? 0) - messages.length;
+  if (missing > 0) return await failResend(row, missing);
   await queue.update(row.id, { resentAt: new Date().toISOString() });
   stash(row.id, []);
   console.log(`[smart-session] sent ${row.agentId.slice(0, 8)} the ${row.resend?.length ?? 0} message(s) its full conversation had refused`);

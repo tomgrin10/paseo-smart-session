@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
@@ -25,7 +25,7 @@ mkdirSync(data, { recursive: true });
 
 const { flush, resetTick } = await import("./server/compaction-tick.ts");
 const { queue } = await import("./server/compaction-queue.ts");
-const { chatNotice, observeFull, readCompactOutcome, readPlan, recoverFull, resend } = await import("./server/full.ts");
+const { chatNotice, followUp, observeFull, readCompactOutcome, readFreed, readPlan, recoverFull, resend } = await import("./server/full.ts");
 const { clearSettingsCache, writeSettings } = await import("./server/settings.ts");
 
 const FULL = "Prompt is too long";
@@ -84,7 +84,7 @@ function paseo(o: { compact?: "works" | "fails" | "silent" | "throws" | "cancell
       await c.sendMessage(agentId, text, options);
     },
     daemonVersion: () => "0.22.4",
-    readPlan, readCompactOutcome, resend,
+    readPlan, readCompactOutcome, readFreed, resend,
   };
   return {
     world, sent, rows, client, agent, io, say, receive,
@@ -117,6 +117,8 @@ test.beforeEach(() => {
   resetTick();
   clearSettingsCache();
   notices.length = 0;
+  rmSync(join(data, "resend"), { recursive: true, force: true });
+  followUp.ask = async () => ({ status: "absent", reason: "not-installed" });
   chatNotice.write = async (agentId, id, text) => { notices.push({ agentId, id, text }); };
   writeFileSync(join(data, "compactions.json"), JSON.stringify({ version: 1, items: [] }), "utf8");
   writeFileSync(join(data, "compaction-events.jsonl"), "", "utf8");
@@ -235,9 +237,147 @@ for (const [compact, says] of [["fails", /Prompt is too long/], ["throws", /Pase
     assert.equal(row!.state, "failed");
     assert.match(row!.error ?? "", says);
     assert.equal(again(w.sent, row!.id).length, 0, "nothing more is sent into a full conversation");
+    assert.equal(notices.length, 1);
+  });
+}
+
+for (const [name, answer, said] of [
+  ["a Follow-up with the card says it", { status: "ok", value: { card: true, compactIds: [] } }, 0],
+  ["a Follow-up that shows no card for this agent does not, so the chat does", { status: "ok", value: { card: false, compactIds: [] } }, 1],
+  ["a Follow-up from before the card: the chat says it", { status: "absent", reason: "no-method" }, 1],
+  ["a Follow-up that can't be asked: the chat says it", { status: "unknown", reason: "timeout", message: "slow" }, 1],
+] as const) {
+  test(name, async () => {
+    followUp.ask = async () => answer;
+    const w = paseo({ compact: "fails" });
+    w.fill();
+    await w.recover();
+    for (let i = 0; i < 4; i++) await w.tick();
+    assert.equal(file().items[0]!.state, "failed");
+    assert.equal(notices.length, said);
+  });
+}
+
+for (const reading of ["readPlan", "readCompactOutcome"] as const) {
+  test(`one agent whose timeline can't be read holds up nobody else, and is given up (${reading})`, async () => {
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T09:00:00Z") });
+    try {
+      const w = paseo({ compact: "silent" });
+      w.fill();
+      mock.timers.tick(1_000);
+      await w.recover();
+      if (reading === "readCompactOutcome") await w.tick();
+      const others: string[] = [];
+      const send = w.io.sendToAgent;
+      const io = {
+        ...w.io,
+        [reading]: async () => { throw new Error("timeline too big"); },
+        readAgents: async () => [w.agent(), { ...w.agent(), id: "agent-other", status: "idle", lastError: null } as AgentRow],
+        sendToAgent: async (...args: Parameters<typeof send>) => { if (args[1] === "agent-other") others.push(args[2]); else await send(...args); },
+      };
+      await queue.add({ agentId: "agent-other", reason: "Done.", statePath: null, continueAfterCompaction: false, continuationMessage: null });
+      await flush(io);
+      assert.equal(others.length, 1, "the row after it went out");
+      assert.notEqual(file().items[0]!.state, "failed", "not at the first hiccup");
+      mock.timers.tick(6 * 60_000);
+      await flush(io);
+      assert.equal(file().items[0]!.state, "failed");
+      assert.match(file().items[0]!.error ?? "", /could not be read/);
+      assert.equal(notices.length, 1);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+}
+
+test("a missing or unreadable file of refused messages is said, never recorded as sent", async () => {
+  const w = paseo();
+  w.fill();
+  const row = await w.recover();
+  await w.tick();
+  writeFileSync(join(data, "resend", `${row!.id}.json`), "{ not json", "utf8");
+  await w.tick();
+  await w.tick();
+  assert.equal(again(w.sent, row!.id).length, 0);
+  assert.equal(file().items[0]!.state, "failed");
+  assert.equal(file().items[0]!.resentAt, undefined);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!.text, /the 3 messages it had refused could not be sent again/);
+});
+
+for (const provider of ["claude", "codex"]) {
+  test(`after a failure, a person's own /compact that works sends the refused messages too (${provider})`, async () => {
+    const w = paseo({ provider, compact: provider === "claude" ? "fails" : "throws" });
+    w.fill();
+    const row = await w.recover();
+    for (let i = 0; i < 3; i++) await w.tick();
+    assert.equal(file().items[0]!.state, "failed");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    w.world.compact = "works";
+    w.receive("/compact", "theirs");
+    for (let i = 0; i < 3; i++) await w.tick();
+    assert.deepEqual(again(w.sent, row!.id), REFUSED);
+    assert.equal(file().items[0]!.state, "sent");
+    assert.equal(file().items[0]!.error, null);
     assert.deepEqual(stashes(), []);
   });
 }
+
+test("after a failure, Follow-up's own /compact: Follow-up sends them, not us", async () => {
+  followUp.ask = async () => ({ status: "ok", value: { card: true, compactIds: ["fu-compact"] } });
+  const w = paseo({ compact: "fails" });
+  w.fill();
+  const row = await w.recover();
+  for (let i = 0; i < 3; i++) await w.tick();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  w.world.compact = "works";
+  w.receive("/compact", "fu-compact");
+  for (let i = 0; i < 3; i++) await w.tick();
+  assert.deepEqual(again(w.sent, row!.id), []);
+  assert.equal(file().items[0]!.state, "sent");
+});
+
+test("whose /compact it was can't be asked: asked again, then said, never sent on a guess", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T09:00:00Z") });
+  try {
+    const w = paseo({ compact: "fails" });
+    w.fill();
+    mock.timers.tick(1_000);
+    const row = await w.recover();
+    for (let i = 0; i < 3; i++) await w.tick();
+    notices.length = 0;
+    mock.timers.tick(1_000);
+    w.world.compact = "works";
+    w.receive("/compact", "theirs");
+    followUp.ask = async () => ({ status: "unknown", reason: "timeout", message: "slow" });
+    await w.tick();
+    assert.deepEqual(again(w.sent, row!.id), []);
+    followUp.ask = async () => { throw new Error("away"); };
+    await w.tick();
+    assert.deepEqual(again(w.sent, row!.id), []);
+    mock.timers.tick(61 * 60_000);
+    await w.tick();
+    await w.tick();
+    assert.deepEqual(again(w.sent, row!.id), []);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0]!.text, /could not be sent again/);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("after a failure and a working /compact, a message its author sent again is not sent twice", async () => {
+  const w = paseo({ compact: "fails" });
+  w.fill();
+  const row = await w.recover();
+  for (let i = 0; i < 3; i++) await w.tick();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  w.world.compact = "works";
+  w.receive("/compact", "theirs");
+  w.receive("Add the night boat.", "m1-by-hand");
+  for (let i = 0; i < 3; i++) await w.tick();
+  assert.deepEqual(again(w.sent, row!.id), REFUSED.slice(1));
+});
 
 test("Claude at rest for a minute with nothing compacted has failed", async () => {
   mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T09:00:00Z") });
@@ -406,5 +546,6 @@ test("what became of a /compact", () => {
   assert.equal(compactOutcome([{ timestamp: "2026-12-20T08:59:00.000Z", item: { type: "compaction", status: "completed" } }], since), null, "an earlier one");
   assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "compaction", status: "completed" } }, { timestamp: at, item: { type: "assistant_message", text: `[System Error] ${FULL}` } }], since), { failed: FULL }, "Codex's failed one reads completed too");
   assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "compaction", status: "loading" } }, { timestamp: at, item: { type: "assistant_message", text: "Compaction failed · conversation could not be reduced below the context limit" } }], since), { failed: "Compaction failed · conversation could not be reduced below the context limit" }, "Claude's words");
+  assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "compaction", status: "completed" } }, { timestamp: at, item: { type: "assistant_message", text: "Compaction failed · conversation could not be reduced below the context limit" } }], since), { at }, "an earlier attempt's words, said once more behind one that worked");
   assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "assistant_message", text: "Failed to compact context: stream closed" } }], since), { failed: "Failed to compact context: stream closed" });
 });

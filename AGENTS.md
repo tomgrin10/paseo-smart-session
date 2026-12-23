@@ -447,7 +447,12 @@
   - **Who does it:** whoever compacts sends the messages again. If the conversation was compacted since the failed turn,
     the row settles as done with nothing of ours sent. Follow-up reads `handlesFull`/`handlesFullFor` at the top of
     `compactions.json` and the row (`createdAt`, `state`, `confirmedAt`, `error`, `resend`), and shows its own card only
-    when a row failed or none came: those names are a contract. The chat says a failure itself only without Follow-up.
+    when a row failed or none came: those names are a contract. So is Follow-up's `follow.full-conversation` ({ agentId } →
+    { card, compactIds }): the chat says a failure itself unless `card` is true. The refused messages are kept after a
+    failure (`failedOwing`): when somebody's `/compact` works later they go out then, unless its id is in `compactIds`.
+    While Follow-up can't be asked nothing is guessed: it is asked again, and after an hour the person is told.
+  - One agent's trouble stays its own: a timeline that can't be read is logged, the other rows go on, and after
+    `UNREAD_MS` that row fails (`reading` in the tick).
   - A request dropped after `LOST_CAP_MS` is said in the chat (`sayInChat`, a `compaction-notice` row), never silent.
   - Codex has no hooks and compacts outside any turn: only its timeline rows say how it went (`compactOutcome`).
     A failed one also reads `completed`, with the error right behind it. Full, Codex also compacts itself on the next

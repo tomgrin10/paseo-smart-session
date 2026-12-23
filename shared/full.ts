@@ -115,10 +115,36 @@ export function compactOutcome(entries: readonly TimelineEntry[], since: number)
       continue;
     }
     const said = wordsOf(item);
-    if (said !== null && (isError(item, said) || COMPACT_ANSWER.test(said))) return { failed: said.replace(/^\s*\[System Error\]\s*/, "").split("\n")[0]!.trim().slice(0, 200) };
+    // Claude Code can say an earlier attempt's "Compaction failed" once more behind one that worked: there only an error counts.
+    if (said !== null && (isError(item, said) || (done === null && COMPACT_ANSWER.test(said)))) return { failed: said.replace(/^\s*\[System Error\]\s*/, "").split("\n")[0]!.trim().slice(0, 200) };
     if (done !== null) break;
   }
   return done === null ? null : { at: done };
+}
+
+/**
+ * The compaction that freed a conversation after `since` (someone's own `/compact`, after ours failed), or null. `by` is
+ * the `/compact` message's id; `texts` is what was written to it since, so nothing its author said again goes out twice.
+ */
+export function freedSince(entries: readonly TimelineEntry[], since: number): { at: string; by: string | null; texts: readonly string[] } | null {
+  let by: string | null = null;
+  let freed: { at: string; by: string | null; texts: string[] } | null = null;
+  for (const { item, timestamp } of entries) {
+    if (item === undefined || item.type === "plugin" || timestamp === undefined || Date.parse(timestamp) <= since) continue;
+    if (item.type === "compaction") {
+      if (item.status === "completed") freed = { at: timestamp, by, texts: [] };
+      continue;
+    }
+    const message = messageOf(item);
+    if (message !== null) {
+      if (isCompact(message.text)) by = message.id;
+      else freed?.texts.push(message.text);
+      continue;
+    }
+    const said = wordsOf(item);
+    if (said !== null && isError(item, said) && conversationFull(said)) freed = null; // It failed, or filled up again.
+  }
+  return freed;
 }
 
 /** Reads what a full conversation owes from the end of its timeline. `since`: messages left behind before it are history. */
@@ -196,7 +222,7 @@ export const FULL_REASON = "The conversation is full: the last turn was refused 
 
 /** What the person reads when the conversation could not be freed. */
 export function fullFailure(why: string): string {
-  return `This conversation is full and could not be compacted (${why.replace(/[.\s]+$/, "")}), so every message to it fails. Start a new chat from here, or try /compact once more.`;
+  return `This conversation is full and could not be compacted (${why.replace(/[.\s]+$/, "")}), so every message to it fails. Try /compact once more: if it works, the messages it refused are sent again. Otherwise start a new chat from here.`;
 }
 
 /** What the person reads when it was compacted but its refused messages could not be sent again. */

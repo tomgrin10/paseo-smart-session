@@ -19,7 +19,7 @@ import { flush, resetTick } from "./compaction-tick.ts";
 import { queue } from "./compaction-queue.ts";
 import { lifecycle } from "../shared/lifecycle.ts";
 import { conversationFull } from "../shared/full.ts";
-import { readCompactOutcome, readPlan, recoverFull, resend } from "./full.ts";
+import { readCompactOutcome, readFreed, readPlan, recoverFull, resend } from "./full.ts";
 import { readSettings } from "./settings.ts";
 
 export { queue };
@@ -50,7 +50,7 @@ function startGovernor(): void {
     again = false;
     try {
       await queue.announceFull((await readSettings()).enabled);
-      await flush({ withDaemon, readAgents, sendToAgent, withdraw: withdrawFromAgent, daemonVersion, readPlan, readCompactOutcome, resend });
+      await flush({ withDaemon, readAgents, sendToAgent, withdraw: withdrawFromAgent, daemonVersion, readPlan, readCompactOutcome, readFreed, resend });
     } catch (error) {
       console.error("[smart-session] governor tick failed", String(error));
     } finally {
