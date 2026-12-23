@@ -659,9 +659,12 @@
   provider subagents or background jobs (`listAgentBackgroundWork`, read only while `backgroundWork` counts any; ids
   starting `heartbeat:` or `daemon:` are Paseo's own and come back with it, so they never count) in
   `session-guard/background-restart.json` with the daemon identity; the first pass under a new
-  identity sends `backgroundRestartText`, which names each one that died, once to each one noted within `BACKGROUND_RECENT_MS` (10 min) whose last
-  user message, provider and archive state are unchanged, with no pending permission and no hold. Journaled before
-  sending, so a crash mid-send never sends twice. A close with no new identity (the idle collector) never sends, and a
+  identity moves each one noted within `BACKGROUND_RECENT_MS` (10 min) to `waiting` in that file. One whose last user
+  message, provider and archive state are unchanged, with no pending permission and no hold, then gets
+  `backgroundRestartText` once, which names what died. At most `WAKES_PER_PASS` (3) per pass, `WAKE_GAP_MS` (15 s) apart,
+  the first one gap after the restart: about 20 agents starting at once stalled a host for minutes. The rest wait on
+  disk through a reload or another restart. Each is journaled before its send, so a crash mid-send never sends twice.
+  It runs only in a guard pass, so only with **Pause at the limit** on: with it off there is no timer to note from. A close with no new identity (the idle collector) never sends, and a
   session seen running is dropped (resumeOnStartup's). Tests: `background-restart.test.ts`, and the wiring in
   `guard-engine.test.ts`.
 - **Invariant: a transient API error never strands a working agent; nothing dormant is woken.**

@@ -12,9 +12,13 @@ import { markKilledTold } from "../hooklib/killed-jobs.mjs";
  * Paseo's `agents.resumeOnStartup` resumes only sessions whose turn was running. A session that
  * launched background agents or jobs and ended its turn is idle, so a restart (an out-of-memory
  * kill, an update) stops them and nothing wakes it: it waits for a person. Each pass notes what each
- * idle session has running; on the first pass under a new daemon, each one noted recently, unchanged
- * since (no new message, not archived, not held) gets one continuation. Heartbeats and Paseo's own
- * watches (`PASEO_OWN`) live in the daemon and come back with it, so they never count.
+ * idle session has running; the first pass under a new daemon moves each one noted recently to `waiting`,
+ * and each one still unchanged (no new message, not archived, not held) gets one continuation. Heartbeats
+ * and Paseo's own watches (`PASEO_OWN`) live in the daemon and come back with it, so they never count.
+ *
+ * Each continuation starts an agent process just as Paseo loads and resumes its own, and about 20 starting at
+ * once stalled a host for minutes. So they go out `WAKES_PER_PASS` at a time, `WAKE_GAP_MS` apart, the first
+ * after one gap. The rest wait on disk, so a plugin reload or another restart loses none.
  */
 export const BACKGROUND_RESTART_LEAD = "Paseo restarted while background agents or jobs you started were still running (most likely the server ran out of memory), so they were stopped";
 const BACKGROUND_RESTART_TAIL = "Check how far each one got (worktrees, uncommitted or partial commits, output files), then resume or relaunch the unfinished ones and carry on with the unfinished task. If everything had already finished, do not repeat it.";
@@ -29,10 +33,15 @@ export function backgroundRestartText(names: readonly string[]): string {
 const PASEO_OWN = /^(heartbeat|daemon):/;
 /** Noted this recently before the restart: a pass runs every few seconds, so older means stale. */
 export const BACKGROUND_RECENT_MS = 10 * 60_000;
+/** How many sessions one pass wakes, and the least time between two passes that wake any. */
+export const WAKES_PER_PASS = 3;
+export const WAKE_GAP_MS = 15_000;
 
 interface Job { id: string; name: string }
 interface Noted { provider: string; lastUserMessageAt: string | null; seenAt: string; agents?: string[]; jobs?: Job[] }
-interface Saved { version: 1; daemon: string | null; sessions: Record<string, Noted> }
+/** Sessions a restart stopped that are not told yet. */
+interface Waiting { sessions: Record<string, Noted & { restartAt: number }>; checkedAt: number; nextWakeAt: number }
+interface Saved { version: 1; daemon: string | null; sessions: Record<string, Noted>; waiting?: Waiting }
 
 export class BackgroundRestart {
   private readonly file: string;
@@ -64,28 +73,17 @@ export class BackgroundRestart {
     const byId = new Map(agents.map(a => [a.id, a]));
     let changed = false;
     if (saved.daemon !== null && saved.daemon !== daemon) {
-      // Journal first: a crash mid-send must never send twice on the next boot.
-      const due = Object.entries(saved.sessions);
-      saved.sessions = {}; saved.daemon = daemon;
-      await this.write(saved);
-      for (const [agentId, noted] of due) {
-        const agent = byId.get(agentId);
-        const seen = Date.parse(noted.seenAt);
-        if (!agent || agent.archivedAt || !["closed", "idle"].includes(agent.status) || agent.provider !== noted.provider ||
-          (agent.lastUserMessageAt ?? null) !== noted.lastUserMessageAt || agent.pendingPermissions?.length || held(agentId) ||
-          !Number.isFinite(seen) || this.now() - seen > BACKGROUND_RECENT_MS) continue;
-        try {
-          await guardSend(client, agentId, backgroundRestartText([...noted.agents ?? [], ...(noted.jobs ?? []).map(job => job.name)]), `background-restart-${agentId}-${seen}`);
-          // The hooks name a killed job too (`killed-jobs.mjs`); this message already did.
-          if (noted.jobs?.length) markKilledTold(agentId, noted.jobs.map(job => ({ taskId: job.id })), this.now());
-          this.trace(`background-restart ${agentId} continued (background work stopped by a daemon restart)`);
-        } catch {
-          this.trace(`background-restart ${agentId} continuation unconfirmed`);
-        }
-      }
-      return;
+      const now = this.now();
+      const recent = Object.entries(saved.sessions).filter(([, noted]) => now - Date.parse(noted.seenAt) <= BACKGROUND_RECENT_MS);
+      // Those an earlier restart left waiting stay in line, ahead of the new ones.
+      const waiting = this.stillWaiting(saved);
+      for (const [agentId, noted] of recent) waiting[agentId] = { ...noted, restartAt: now };
+      saved.sessions = {};
+      if (Object.keys(waiting).length > 0) saved.waiting = { sessions: waiting, checkedAt: now, nextWakeAt: now + WAKE_GAP_MS };
+      else delete saved.waiting;
     }
     if (saved.daemon !== daemon) { saved.daemon = daemon; changed = true; }
+    if (saved.waiting) { await this.wake(client, saved, byId, held); changed = true; }
     for (const agent of agents) {
       const noted = saved.sessions[agent.id];
       let running: { agents: string[]; jobs: Job[] } = { agents: [], jobs: [] };
@@ -94,6 +92,8 @@ export class BackgroundRestart {
         catch { if (noted) continue; } // A failed read keeps what was known.
       }
       if (running.agents.length > 0 || running.jobs.length > 0) {
+        // Running new work, so it had a turn since the restart: the hooks told it what died.
+        if (saved.waiting) delete saved.waiting.sessions[agent.id];
         saved.sessions[agent.id] = { provider: agent.provider, lastUserMessageAt: agent.lastUserMessageAt ?? null, seenAt: new Date(this.now()).toISOString(), ...running };
         changed = true;
       } else if (noted) {
@@ -103,6 +103,43 @@ export class BackgroundRestart {
     }
     for (const id of Object.keys(saved.sessions)) if (!byId.has(id)) { delete saved.sessions[id]; changed = true; }
     if (changed) await this.write(saved);
+  }
+  /** What still waits, or nothing once no pass looked for `BACKGROUND_RECENT_MS`: by then it is old news. */
+  private stillWaiting(saved: Saved): Waiting["sessions"] {
+    return saved.waiting && this.now() - saved.waiting.checkedAt <= BACKGROUND_RECENT_MS ? saved.waiting.sessions : {};
+  }
+  /** Drops the waiting sessions that no longer need telling, and tells the next few when the gap has passed. */
+  private async wake(client: GuardClient, saved: Saved, byId: ReadonlyMap<string, Agent>, held: (agentId: string) => boolean) {
+    const now = this.now();
+    const waiting: Waiting = { ...saved.waiting!, sessions: this.stillWaiting(saved), checkedAt: now };
+    saved.waiting = waiting;
+    const ready: string[] = [];
+    for (const [agentId, noted] of Object.entries(waiting.sessions)) {
+      const agent = byId.get(agentId);
+      // Paseo can list a session late while it loads, and shows one that is only being opened as initializing.
+      if (agent ? agent.status === "initializing" : now - noted.restartAt <= BACKGROUND_RECENT_MS) continue;
+      if (!agent || agent.archivedAt || !["closed", "idle"].includes(agent.status) || agent.provider !== noted.provider ||
+        (agent.lastUserMessageAt ?? null) !== noted.lastUserMessageAt || agent.pendingPermissions?.length || held(agentId)) delete waiting.sessions[agentId];
+      else ready.push(agentId);
+    }
+    if (now >= waiting.nextWakeAt && ready.length > 0) {
+      waiting.nextWakeAt = now + WAKE_GAP_MS;
+      for (const agentId of ready.slice(0, WAKES_PER_PASS)) {
+        const noted = waiting.sessions[agentId];
+        // Journal first: a crash mid-send must never send twice on the next boot.
+        delete waiting.sessions[agentId];
+        await this.write(saved);
+        try {
+          await guardSend(client, agentId, backgroundRestartText([...noted.agents ?? [], ...(noted.jobs ?? []).map(job => job.name)]), `background-restart-${agentId}-${Date.parse(noted.seenAt)}`);
+          // The hooks name a killed job too (`killed-jobs.mjs`); this message already did.
+          if (noted.jobs?.length) markKilledTold(agentId, noted.jobs.map(job => ({ taskId: job.id })), this.now());
+          this.trace(`background-restart ${agentId} continued (background work stopped by a daemon restart)`);
+        } catch {
+          this.trace(`background-restart ${agentId} continuation unconfirmed`);
+        }
+      }
+    }
+    if (Object.keys(waiting.sessions).length === 0) delete saved.waiting;
   }
   /** What this idle session's own process is running. The jobs are read one by one only while Paseo counts any. */
   private async running(client: GuardClient, agent: Agent): Promise<{ agents: string[]; jobs: Job[] }> {
