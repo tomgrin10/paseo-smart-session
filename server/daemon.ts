@@ -134,6 +134,11 @@ async function clientOptions() {
     reconnect: { enabled: false },
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     suppressSendErrors: true,
+    // Invariant (`every-agent-is-seen`): Paseo 0.22.0+ leaves out agents in a workspace without a project, in every
+    // listing and lookup, for a client that doesn't declare this. Root cause (2026-12-23): such an agent asked to compact
+    // three times, each request waited six hours for a session that "did not come back", and the last resort and Pause at
+    // the limit never saw it either; it filled up and stood still for three hours. Older hosts ignore it.
+    capabilities: { projectless_workspaces: true },
     ...(password === undefined ? {} : { password }),
   };
 }

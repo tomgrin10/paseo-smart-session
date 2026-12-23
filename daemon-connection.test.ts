@@ -13,9 +13,11 @@ type Status = { status: string };
 class FakeClient {
   static built = 0;
   static closed = 0;
+  static options: { capabilities?: Record<string, unknown> } | null = null;
   state: Status = { status: "idle" };
   listeners = new Set<(s: Status) => void>();
-  constructor(_options: unknown) {
+  constructor(options: unknown) {
+    FakeClient.options = options as typeof FakeClient.options;
     FakeClient.built++;
   }
   async connect() {
@@ -66,6 +68,7 @@ test("N withDaemon calls open one daemon connection, closed by closeDaemon", asy
     await Promise.all(Array.from({ length: 10 }, () => withDaemon((client) => client.fetchAgents())));
     assert.equal(FakeClient.built, 1, "20 calls should share one connection");
     assert.equal(FakeClient.closed, 0, "the connection is held between calls");
+    assert.equal(FakeClient.options?.capabilities?.projectless_workspaces, true, "every-agent-is-seen: without it Paseo 0.22+ hides agents in a workspace without a project");
     await closeDaemon();
     assert.equal(FakeClient.closed, 1);
     await assert.rejects(withDaemon((client) => client.fetchAgents()), /stopping/);

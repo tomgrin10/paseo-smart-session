@@ -433,6 +433,11 @@
   that may have run: it is destructive and not idempotent. A send a restart cut off is re-queued only after checking
   it didn't run (below). A `/compact` Claude Code reports cancelled is different: no compaction ran, so it is retried
   (below).
+- **Invariant (`every-agent-is-seen`): the daemon client declares `projectless_workspaces`.** Paseo 0.22.0+ leaves agents
+  in a workspace without a project out of `fetchAgents`, and answers `fetchAgent` with null, for a client that doesn't
+  (`server/daemon.ts` `clientOptions`). A missing agent looks like one a restart closed, so nothing errors: requests wait
+  `LOST_CAP_MS`, and the last resort and Session Guard skip it. For such an agent the listing's `project` is null; read
+  only `entries[].agent`. Root cause it fixes (2026-12-23) is at the code. Test: `daemon-connection.test.ts`.
 - **Invariant (`smart-session-owns-compaction`): a managed session's compactions are all Smart Session's, and none is
   ever lost to a restart.** Tom (2026-12-16): "I want compacting to be managed by smart compact completely"; Claude
   Code's auto-compact is mechanical, Smart Compact's has the agent compacting with its context and its timing.

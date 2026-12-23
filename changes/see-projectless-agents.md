@@ -1,0 +1,1 @@
+- Agents in a workspace without a project are compacted and paused like any other. On Paseo 0.22 and newer they were missed: a compaction one asked for never came.
