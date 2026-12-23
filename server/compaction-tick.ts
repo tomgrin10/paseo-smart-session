@@ -28,7 +28,7 @@ import { readCompactionEvents, type CompactionEvent } from "./compaction-events.
 import { readSettings } from "./settings.ts";
 import { dueTurnEnds, queueIdleCompactions } from "./idle-compact.ts";
 import { IDLE_MARGIN_MS, IDLE_SKIPPED } from "../shared/idle-compact.ts";
-import { conversationFull, DROPPED_NOTICE, type FullPlan } from "../shared/full.ts";
+import { conversationFull, DROPPED_NOTICE, type Freed, type FullPlan } from "../shared/full.ts";
 import { dropStash, failedOwing, failFull, failResend, owesResend, sayInChat, settleFailed, settleFreed, writePlan } from "./full.ts";
 
 /** The daemon, as the tick uses it. The two `sendToAgent` calls below are Smart Compact's only messages. */
@@ -46,7 +46,7 @@ export interface TickIo<C> {
   /** What the timeline says became of a `/compact` sent at `since`, or null while it says nothing. */
   readCompactOutcome?(client: C, agentId: string, since: number): Promise<{ at: string } | { failed: string } | null>;
   /** The compaction that freed the conversation after `since`, or null. */
-  readFreed?(client: C, agentId: string, since: number): Promise<{ at: string; by: string | null; texts: readonly string[] } | null>;
+  readFreed?(client: C, agentId: string, since: number): Promise<Freed | null>;
   /** Sends a compacted full conversation the messages it had refused. */
   resend?(client: C, row: CompactionRequest): Promise<void>;
 }

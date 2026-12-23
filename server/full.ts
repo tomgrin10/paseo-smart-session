@@ -20,7 +20,7 @@ import { join } from "node:path";
 
 import type { AgentRow, DaemonClient } from "./daemon.ts";
 import { HELPER_LABEL } from "../shared/publish-as.ts";
-import { FULL_LIMIT, FULL_REASON, FULL_WINDOW_MS, fullFailure, conversationFull, compactOutcome, freedSince, handlesProvider, planFull, resendFailure, resentText, type FullPlan, type Refused, type TimelineEntry } from "../shared/full.ts";
+import { FULL_LIMIT, FULL_REASON, FULL_WINDOW_MS, fullFailure, conversationFull, compactOutcome, freedSince, handlesProvider, planFull, resendFailure, resentText, type Freed, type FullPlan, type Refused, type TimelineEntry } from "../shared/full.ts";
 import { LOST_CAP_MS, type CompactionRequest } from "../shared/governor.ts";
 import { queue } from "./compaction-queue.ts";
 import { heldAgents } from "./idle-compact.ts";
@@ -207,31 +207,33 @@ async function sayUnlessFollowUp(row: CompactionRequest, text: string): Promise<
 /** How long a Follow-up that can't be asked is asked again, before the person is told that the messages did not go out. */
 const ASK_MS = 60 * 60_000;
 
-/** A failed row whose refused messages are still kept: the agent's newest, for as long as a dropped request would wait. */
+/** A failed row that may still owe refused messages, kept or in the chat: the agent's newest, for as long as a dropped request would wait. */
 export const failedOwing = (rows: readonly CompactionRequest[], now = Date.now()): CompactionRequest[] => rows.filter((row, i) =>
-  row.origin === "full" && row.state === "failed" && row.confirmedAt === null && row.resentAt === undefined && (row.resend?.length ?? 0) > 0
+  row.origin === "full" && row.state === "failed" && row.confirmedAt === null && row.resentAt === undefined
   && now - Date.parse(row.settledAt ?? row.createdAt) < LOST_CAP_MS && !rows.slice(i + 1).some((later) => later.agentId === row.agentId && later.origin === "full"));
 
 /**
  * After ours failed, somebody's `/compact` worked: the messages it had refused go out now, like after ours. Not when
  * Follow-up sent that `/compact`, since it sends them itself. True when the row is settled.
  */
-export async function settleFailed(row: CompactionRequest, freed: { at: string; by: string | null; texts: readonly string[] }): Promise<boolean> {
+export async function settleFailed(row: CompactionRequest, freed: Freed): Promise<boolean> {
+  // The chat also has what was refused after ours went out; the kept file, what is too far up in it by now.
+  const kept = stashed(row.id);
+  const all = [...kept, ...freed.refused.filter((message) => !kept.some((old) => old.id === message.id))];
   const says = await followUpFull(row.agentId);
-  if (says === null) {
+  if (says === null && (all.length > 0 || (row.resend?.length ?? 0) > 0)) {
     // Whose /compact it was can't be known: sending them could send them twice.
     if (Date.now() - Date.parse(freed.at) < ASK_MS) return false;
     await queue.update(row.id, { confirmedAt: freed.at });
-    await failResend(row);
+    await failResend(row, Math.max(all.length, row.resend?.length ?? 0));
     return true;
   }
-  const theirs = freed.by !== null && says.compactIds.includes(freed.by);
-  const kept = stashed(row.id);
-  // Without its texts, the ids stay on the row, and `resend` says that they could not go out.
-  const owed = theirs ? [] : kept.filter((message) => !freed.texts.includes(message.text));
-  const lost = !theirs && kept.length < (row.resend?.length ?? 0);
-  if (!lost) stash(row.id, owed);
-  await queue.update(row.id, { state: "sent", error: null, confirmedAt: freed.at, continueAfterCompaction: false, ...(lost ? {} : { resend: owed.map((message) => message.id) }) });
+  const theirs = freed.by !== null && says?.compactIds.includes(freed.by) === true;
+  const owed = theirs ? [] : all.filter((message) => !freed.texts.includes(message.text));
+  // Without its text a message's id stays on the row, and `resend` says that it could not go out.
+  const lost = theirs ? [] : (row.resend ?? []).filter((id) => !all.some((message) => message.id === id));
+  stash(row.id, owed);
+  await queue.update(row.id, { state: "sent", error: null, confirmedAt: freed.at, continueAfterCompaction: false, resend: [...owed.map((message) => message.id), ...lost] });
   return true;
 }
 
