@@ -20,7 +20,9 @@ export type Governor = z.infer<typeof GovernorSchema>;
 const ProviderSchema = z.object({ providerId: z.string(), usedPct: z.number().nullable(), resetsAt: z.string().nullable() });
 
 export const statusRpc = defineRpc({
-  name: "smart-session.guard.status", input: z.object({}),
+  name: "smart-session.guard.status",
+  /** `app`: only what the app draws (`appPauses`), as the feed pushes it; a bare call still gets every pause whole. */
+  input: z.object({ app: z.boolean().optional() }),
   output: z.object({
     governor: GovernorSchema,
     /** Whether the standalone plugin is configured and enabled; null when unknown or not checked. */
@@ -33,6 +35,12 @@ export const statusRpc = defineRpc({
     providers: z.array(ProviderSchema),
   }),
 });
+/** How one session's finished holds ended, for the chat cards that are on screen (`small-replies`). */
+export const settledRpc = defineRpc({
+  name: "smart-session.guard.settled", input: z.object({ agentId: z.string().min(1) }),
+  output: z.object({ pauses: z.array(PauseSchema.pick({ id: true, phase: true, settledAt: true, dismissed: true, manualResume: true })) }),
+});
+export type SettledPause = z.infer<typeof settledRpc.output>["pauses"][number];
 /** One agent's view, for the agent itself: its own protection and pauses, nobody else's. */
 export const agentStatusRpc = defineRpc({
   name: "smart-session.guard.agent", input: z.object({ agentId: z.string().min(1) }),

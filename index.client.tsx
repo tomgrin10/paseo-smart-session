@@ -50,7 +50,7 @@ export default function contribute(host: PluginClientContext) {
   ];
 
   // The sidebar row shows the session window between overview visits.
-  const readBudget = () => client.rpc(budgetStatus, {}).then((budget) => live.setBudget(budget)).catch(() => undefined);
+  const readBudget = () => client.rpc(budgetStatus, { brief: true }).then((budget) => live.setBudget(budget)).catch(() => undefined);
   void readBudget();
   const budgetTimer = setInterval(() => void readBudget(), 2 * 60_000);
 

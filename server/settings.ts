@@ -5,7 +5,7 @@
  * approach paseo-defer takes.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import { DEFAULT_THRESHOLDS, normalizeThresholds, type Thresholds } from "../sha
 import { DEFAULT_SHED_THRESHOLDS, normalizeShedThresholds, type ShedThresholds } from "../shared/history-shed.ts";
 import { DEFAULT_REPORT_SETTINGS, normalizeReportSettings, type ReportSettings } from "../shared/accounts-report.ts";
 import { DEFAULT_IDLE_COMPACT, normalizeIdleCompact, type IdleCompactSettings } from "../shared/idle-compact.ts";
+import { enrolmentKey } from "../shared/governor.ts";
 
 export interface Settings {
   /**
@@ -311,6 +312,13 @@ export async function listEnrolment(): Promise<AgentEnrolment[]> {
     resolved.set(agentId, { agentId, enrolled, explicit: true });
   }
   return [...resolved.values()];
+}
+
+/** The enrolled agents for a caller that has version `since`: the list only when it changed (`small-replies`). */
+export function enrolledSince(agents: readonly AgentEnrolment[], since: string): { version: string; enrolled?: string[] } {
+  const enrolled = agents.filter((agent) => agent.enrolled).map((agent) => enrolmentKey(agent.agentId)).sort();
+  const version = createHash("sha256").update(enrolled.join(" ")).digest("hex").slice(0, 16);
+  return version === since ? { version } : { version, enrolled };
 }
 
 /** How many agents the governor would speak to. */

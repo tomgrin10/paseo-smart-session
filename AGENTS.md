@@ -1104,6 +1104,14 @@ no tools, the stdio server and native tools (local only; needs a logged-in `clau
   unseen one. When the live version is the one the caller saw, and only then, `runHelper` names the caller's own `files`
   in `overwrite_unread`. A page made from a type answers "Created a new Artifact at" and "Updated the Artifact at", not
   "Published" (`MADE`): read as failures, they had callers publish twice (both found live 2026-12-23).
+- **Invariant (`small-replies`): what the open app reads on its own doesn't grow with history or the number of sessions.**
+  The bundle's standing reads ask for only what is drawn: `guard.status {app: true}` and its feed carry pending holds
+  (`appPauses`), `subscriptions {brief: true}` and `budget {brief: true}` leave out the charts' data, and
+  `enrolment.state {since}` sends the enrolled list only when it changed. What one open thing needs, it reads itself: an
+  open account row its charts (`{accountId}`), a chat card how its finished hold ended (`guard.settled`, once). A bare
+  call still gets everything, for other callers. An idle login's reset slides with the clock, so `finishedWindows` drops
+  blocks that were replaced before their reset with nothing used. Root cause (2026-12-23): 340 KB, 231 KB and 95 KB a
+  read on a host with 450 workspaces. Tests: `small-replies.test.ts`.
 - **Invariant (`helper-limits`): a helper's limits hold outside the helper, never only in its prompt.** It runs in mode
   `default` with `permissions.ask: ["*"]`, so every tool call it makes, one the person's or the folder's settings allow
   included, waits as a permission request, and `step` in `server/publish-as.ts` answers it from the turn's `HelperGate`

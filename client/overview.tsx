@@ -24,7 +24,7 @@ import { AccountsUseSection } from "./accounts-view";
 import { Card, CardRow, Chip, IconButton, SectionHead, StatusGlyph, Switch, TextLink, errorText, text, useNow } from "./kit";
 import type { Live } from "./live";
 import { Reveal, Skeleton } from "./motion";
-import { refreshPills } from "./pill-store";
+import { pillSnapshot, refreshPills, subscribePills } from "./pill-store";
 import { SETTINGS_SCREEN } from "./screens";
 import { tabular, toneColor, type Theme } from "./theme";
 
@@ -109,7 +109,8 @@ export function makeOverview(client: PluginClientContext, live: Live) {
     // Reconstructed from transcripts, which only change when an agent writes a turn.
     const spendQuery = useQuery({ queryKey: ["smart-session", "spend"], queryFn: () => spend({ days: 30 }), refetchInterval: 5 * 60_000 });
     const settingsQuery = useQuery({ queryKey: ["smart-session", "settings"], queryFn: () => readSettings({}), refetchInterval: 60_000 });
-    const enrolmentQuery = useQuery({ queryKey: ["smart-session", "enrolment"], queryFn: () => readEnrolment({}), refetchInterval: 30_000 });
+    // The bundle's own enrolment, which the pill keeps fresh every 20 s.
+    const { enrolled } = useSyncExternalStore(subscribePills, pillSnapshot, pillSnapshot);
     // Cheap after the first call: with nothing to reconcile it reads two files and writes none.
     const installQuery = useQuery({ queryKey: ["smart-session", "install"], queryFn: () => readInstall({}), refetchInterval: 5 * 60_000 });
     // The pill's own status poll; this screen only reads it.
@@ -149,7 +150,6 @@ export function makeOverview(client: PluginClientContext, live: Live) {
     // The lead speaks only for pauses this process can act on; another governor's are listed, not announced.
     const governed = guard?.governor === "active" ? paused : [];
     const pauseLead = pausedLead(governed, guard?.policy.enabled === true && guard.policy.autoResume, now, (ms) => formatMoment(new Date(ms).toISOString(), now));
-    const enrolled = new Set((enrolmentQuery.data?.agents ?? []).filter((a) => a.enrolled).map((a) => a.agentId));
     const agents = (contextQuery.data?.agents ?? []).filter((a) => a.status !== "closed");
     const recorder = budgetQuery.data?.recorder;
     const summary = spendQuery.data?.summary;
@@ -162,7 +162,7 @@ export function makeOverview(client: PluginClientContext, live: Live) {
       try {
         await writeSettings(patch);
         // The pills live in this same client bundle, so they are told directly.
-        await refreshPills(() => readEnrolment({}));
+        await refreshPills(readEnrolment);
         toast.show(message);
         await queryClient.invalidateQueries({ queryKey: ["smart-session"] });
       } catch (problem) {

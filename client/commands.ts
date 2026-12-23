@@ -56,7 +56,7 @@ export function commandItems(): CommandItem[] {
           await rpc(displayRpc.write, { values: { ...gate.data, enable_composer_button: true }, revision: display.revision });
         }
         await rpc(setSettings, { showPill: next });
-        await refreshPills(() => rpc(enrolmentState, {}));
+        await refreshPills((input) => rpc(enrolmentState, input));
       },
     },
     {

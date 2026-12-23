@@ -9,7 +9,7 @@ import { LogRing } from "./server/report-issue/diagnostics.ts";
 import { smartSessionReporter } from "./server/report-issue-adapter.ts";
 import { reportTargets, sendReport, type ReportPaseo } from "./server/report-send.ts";
 import { reportIssueRpc, reportLinkRpc, reportSendRpc, reportTargetsRpc } from "./shared/report-issue.ts";
-import { budgetPool, subscriptionsView } from "./server/subscriptions.ts";
+import { budgetPool, shownSubscriptions, subscriptionsView } from "./server/subscriptions.ts";
 import { accountsReports, forgetAccountsReport } from "./server/accounts-report.ts";
 import { reportLines } from "./shared/accounts-report.ts";
 import { displayFeed, displayPreferences } from "./shared/display";
@@ -22,7 +22,7 @@ import { contextGrowth, projectFull } from "./server/growth.ts";
 import { install } from "./server/install.ts";
 import { describeWait, readRuns, recordCall, startPublish, waitPublish } from "./server/publish-as.ts";
 import { summarizeSpend } from "./server/spend.ts";
-import { countEnrolled, listEnrolment, readSettings, setEnrolled, stateWrittenAt, writeSettings } from "./server/settings.ts";
+import { countEnrolled, enrolledSince, listEnrolment, readSettings, setEnrolled, stateWrittenAt, writeSettings } from "./server/settings.ts";
 import { dataDir, newestUsage, readUsage } from "./server/store.ts";
 import {
   budgetStatus,
@@ -47,7 +47,7 @@ import {
   requestCompaction,
   setEnrolment,
 } from "./shared/governor.ts";
-import { burnRatePctPerHour, projectedExhaustion, segmentBlocks, thinPoints } from "./shared/blocks.ts";
+import { burnRatePctPerHour, finishedWindows, projectedExhaustion, segmentBlocks, thinPoints } from "./shared/blocks.ts";
 import { lifecycle, runTeardowns } from "./shared/lifecycle.ts";
 import { profileFor } from "./shared/thresholds.ts";
 import { effectiveAt } from "./shared/usage.ts";
@@ -112,7 +112,7 @@ export default function contribute(host: PluginServerContext) {
       return { cards: [] };
     }
   });
-  server.handle(budgetStatus, async ({ agentId }) => {
+  server.handle(budgetStatus, async ({ agentId, brief }) => {
     try {
       const since = Date.now() - 14 * 24 * 60 * 60 * 1000;
       const samples = await readUsage({ sinceMs: since });
@@ -131,13 +131,11 @@ export default function contribute(host: PluginServerContext) {
           burnPctPerHour: burnRatePctPerHour(block),
           projectedFullAt: projectedExhaustion(block),
           startAt: block.startAt,
-          history: thinPoints(block.points, 96),
+          ...(brief === true ? {} : { history: thinPoints(block.points, 96) }),
         }))
         .sort((a, b) => b.pct - a.pct);
       const current = open.get("five_hour");
-      const past = blocks
-        .filter((block) => block.windowId === "five_hour" && block !== current)
-        .map((block) => ({ startAt: block.startAt, resetsAt: block.resetsAt, firstSeenAt: block.firstSeenAt, peakPct: block.peakPct }));
+      const past = finishedWindows(blocks, "five_hour");
 
       const newestInstant = newest === null ? null : effectiveAt(newest);
       // Under ZeroSub the agent may run on another account than the one recorded.
@@ -176,9 +174,9 @@ export default function contribute(host: PluginServerContext) {
     }
   });
 
-  server.handle(subscriptionsStatus, async () => {
+  server.handle(subscriptionsStatus, async (input) => {
     try {
-      return { ...(await subscriptionsView()), error: null };
+      return { ...shownSubscriptions(await subscriptionsView(), input), error: null };
     } catch (error) {
       return { zerosub: false, autoSwitch: false, accounts: [], agents: {}, error: error instanceof Error ? error.message : String(error) };
     }
@@ -313,9 +311,11 @@ export default function contribute(host: PluginServerContext) {
     return { ok: updated !== null };
   });
 
-  server.handle(enrolmentState, async () => {
+  server.handle(enrolmentState, async ({ since }) => {
     const settings = await readSettings();
-    return { showPill: settings.showPill, enabled: settings.enabled, agents: await listEnrolment(), thresholds: settings.thresholds };
+    const base = { showPill: settings.showPill, enabled: settings.enabled, thresholds: settings.thresholds };
+    const agents = await listEnrolment();
+    return since === undefined ? { ...base, agents } : { ...base, agents: [], ...enrolledSince(agents, since) };
   });
 
   server.handle(setEnrolment, async ({ agentId, enrolled }) => ({
