@@ -379,6 +379,69 @@ test("after a failure and a working /compact, a message its author sent again is
   assert.deepEqual(again(w.sent, row!.id), REFUSED.slice(1));
 });
 
+/** Root cause (2026-12-23, seen with Follow-up beside it): the messages came while the failing /compact was still being judged, so its row owed none. */
+for (const limit of [false, true]) test(`messages refused after ours went out are sent again too, once somebody's /compact works${limit ? " (past the hourly limit)" : ""}`, async () => {
+  const w = paseo({ compact: "fails" });
+  w.receive("Draw the harbour.", "m0");
+  w.world.full = true;
+  w.say("Pier 1 is done.");
+  w.say(`[System Error] ${FULL}`);
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+  if (limit) for (let i = 1; i < FULL_LIMIT; i++) await queue.update((await queue.add({ agentId: AGENT, reason: "Full.", statePath: null, continueAfterCompaction: false, continuationMessage: null, origin: "full", resend: [] })).request.id, { state: "sent", settledAt: new Date().toISOString(), confirmedAt: new Date().toISOString() });
+  const row = await w.recover();
+  assert.deepEqual(row?.resend, []);
+  await w.tick();
+  if (!limit) {
+    w.receive("Add the night boat.", "m1");
+    w.receive("The tides changed on pier 7.", "m2", "agent-tides");
+    w.receive("And the winter hours.", "m3");
+  }
+  for (let i = 0; i < 3; i++) await w.tick();
+  assert.equal(file().items.at(-1)!.state, "failed");
+  await pause();
+  if (limit) {
+    w.receive("Add the night boat.", "m1");
+    w.receive("The tides changed on pier 7.", "m2", "agent-tides");
+    w.receive("And the winter hours.", "m3");
+    assert.equal(await w.recover(), null, "no more tries this hour");
+    await pause();
+  }
+  w.world.compact = "works";
+  w.receive("/compact", "theirs");
+  for (let i = 0; i < 3; i++) await w.tick();
+  assert.deepEqual(again(w.sent, row!.id), REFUSED);
+  assert.equal(file().items.at(-1)!.state, "sent");
+});
+
+test("after a failure that refused nobody's message, a working /compact just ends it", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T09:00:00Z") });
+  try {
+    const w = paseo({ compact: "fails" });
+    w.receive("Draw the harbour.", "m0");
+    w.world.full = true;
+    w.say("Pier 1 is done.");
+    w.say(`[System Error] ${FULL}`);
+    mock.timers.tick(1_000);
+    await w.recover();
+    for (let i = 0; i < 3; i++) await w.tick();
+    notices.length = 0;
+    mock.timers.tick(1_000);
+    w.world.compact = "works";
+    w.receive("/compact", "theirs");
+    followUp.ask = async () => ({ status: "unknown", reason: "timeout", message: "slow" });
+    await w.tick();
+    mock.timers.tick(61 * 60_000);
+    await w.tick();
+    const [row] = file().items;
+    assert.equal(row!.state, "sent");
+    assert.equal(row!.error, null);
+    assert.equal(notices.length, 0, "there is nothing to say");
+    assert.equal(w.sent.length, 1, "only our own /compact");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("Claude at rest for a minute with nothing compacted has failed", async () => {
   mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T09:00:00Z") });
   try {

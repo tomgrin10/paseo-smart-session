@@ -124,15 +124,17 @@ export function compactOutcome(entries: readonly TimelineEntry[], since: number)
 
 /**
  * The compaction that freed a conversation after `since` (someone's own `/compact`, after ours failed), or null. `by` is
- * the `/compact` message's id; `texts` is what was written to it since, so nothing its author said again goes out twice.
+ * the `/compact` message's id; `texts` is what was written to it since, so nothing its author said again goes out twice;
+ * `refused` is what the conversation had refused by then, also after ours failed.
  */
-export function freedSince(entries: readonly TimelineEntry[], since: number): { at: string; by: string | null; texts: readonly string[] } | null {
+export interface Freed { readonly at: string; readonly by: string | null; readonly texts: readonly string[]; readonly refused: readonly Refused[] }
+export function freedSince(entries: readonly TimelineEntry[], since: number): Freed | null {
   let by: string | null = null;
-  let freed: { at: string; by: string | null; texts: string[] } | null = null;
-  for (const { item, timestamp } of entries) {
+  let freed: (Freed & { texts: string[] }) | null = null;
+  for (const [i, { item, timestamp }] of entries.entries()) {
     if (item === undefined || item.type === "plugin" || timestamp === undefined || Date.parse(timestamp) <= since) continue;
     if (item.type === "compaction") {
-      if (item.status === "completed") freed = { at: timestamp, by, texts: [] };
+      if (item.status === "completed") freed = { at: timestamp, by, texts: [], refused: planFull(entries.slice(0, i)).refused };
       continue;
     }
     const message = messageOf(item);
