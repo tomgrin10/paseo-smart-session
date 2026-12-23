@@ -794,7 +794,13 @@
   pause's `workspaceId`): one hold says when it ends ("Held · 5:58 PM", "Held · moves 5:06 PM", `HELD_LABELS` where
   there's no time), several say "2 held · <first end>", a hold in `attention` turns it `danger`. Account: with ZeroSub
   and more than one account, the open sessions' accounts by `subscriptionName` ("Main", "2 accounts"), never an email.
-  No new poll: both read the guard status reading, the subscriptions poll and the host's agents (0.20+) or the directory. Feature-detected (the
+  No new poll: both read the guard status reading, the subscriptions poll and the host's agents (0.20+) or the directory.
+  **Invariant: a sidebar row costs nothing when some other session changes (`row-costs-nothing`).** The host runs every
+  mounted `useAgents` over every agent on every agent change, so one per row was rows x agents (400,000 looks per change at
+  200 rows and 1,000 agents; 2026-12-23). `client/row-store.tsx` keeps one grouped `useAgents` for all rows, carried by the
+  first row on screen and mounted only while something is held or there are accounts to name; a row draws again only when
+  its own badge changed. Never put `useAgents`/`useWorkspaces` in anything drawn per row or per agent; `useAgent(id)` is a
+  map read and fine. `usePluginClientStateSource` is not exported to plugins. Test: `row-rows.test.ts`. Feature-detected (the
   method and `WorkspaceRowBadge`): on an older host nothing registers. **Invariant: a held workspace says it once.**
   On a daemon whose `server_info.version` is 0.17.1 or later (`supportsRowBadges`, read once in `WorkspaceLabels` and
   only while something is held) no held label is assigned and the labels in our own record (`labelledWorkspaces`) come
