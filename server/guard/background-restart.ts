@@ -35,7 +35,7 @@ const PASEO_OWN = /^(heartbeat|daemon):/;
 export const BACKGROUND_RECENT_MS = 10 * 60_000;
 /** How many sessions one pass wakes, and the least time between two passes that wake any. */
 export const WAKES_PER_PASS = 3;
-export const WAKE_GAP_MS = 15_000;
+export const WAKE_GAP_MS = 30_000;
 
 interface Job { id: string; name: string }
 interface Noted { provider: string; lastUserMessageAt: string | null; seenAt: string; agents?: string[]; jobs?: Job[] }

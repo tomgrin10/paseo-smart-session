@@ -703,9 +703,9 @@ test("background-restart: the guard pass continues an idle session whose backgro
   await f.engine.stop(); daemon = "boot:daemon-two"; busy = false; f.agents[0].status = "closed";
   const restarted = new Engine(new Store(f.store.directory), async () => policyOf(), async work => work(f.client), () => clock, f.native.controller);
   await restarted.recover(); await restarted.tick(); assert.deepEqual(f.calls.sent, []);
-  clock += 15_000; await restarted.tick();
+  clock += 30_000; await restarted.tick();
   assert.deepEqual(f.calls.sent, ["a"]);
-  clock += 15_000; await restarted.tick(); assert.deepEqual(f.calls.sent, ["a"]);
+  clock += 30_000; await restarted.tick(); assert.deepEqual(f.calls.sent, ["a"]);
   await restarted.stop();
 });
 test("a running session at the limit whose native ownership can't be confirmed is still paused, in the foreground", async t => {
