@@ -2,6 +2,13 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.5 (2026-12-23)
+
+The sidebar stays quick with many workspaces.
+
+- The held and account badges no longer do work on every row each time any session changes, so scrolling and switching stay smooth with hundreds of workspaces.
+- A held session that moved to another workspace no longer shows its held badge on the old one too.
+
 ## 3.10.4 (2026-12-23)
 
 Publishing from another account works again in sessions with the claude-artifacts tools, and the app stays quick with hundreds of workspaces.
