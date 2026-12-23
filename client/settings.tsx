@@ -13,7 +13,7 @@ import { checkTiming, timingOf, type Timing } from "../shared/guard/timing";
 import { governorNotice } from "../shared/guard/presentation";
 import { getSettings, installStatus, publishAsRuns, setSettings, subscriptionsStatus } from "../shared/smart-session";
 import { extraUsageLine, showsMainChip, subscriptionState } from "../shared/subscriptions";
-import { DEFAULT_THRESHOLDS, linesProblem, withCompactThreshold } from "../shared/thresholds";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, HARD_LIMIT_CHOICES, linesProblem, withCompactThreshold } from "../shared/thresholds";
 import { IDLE_MIN_TOKEN_CHOICES } from "../shared/idle-compact";
 import { broadcastDisplay } from "./display";
 import { guardSnapshot, refreshGuard, subscribeGuard } from "./guard/status";
@@ -200,7 +200,7 @@ export function makeSettings(client: PluginClientContext) {
     const pillOn = settings.showPill && (display.status !== "ready" || display.values.enable_composer_button);
 
     return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 8, gap: 24 }}>
-      <SettingsSection title="Smart Compact" info="A session is never compacted unless it agrees. Past its end-of-turn line it is asked when its turn ends; past its mid-turn line it is asked straight away and told not to start anything new. Either way it can compact, put it off with a reason, or keep working.">
+      <SettingsSection title="Smart Compact" info="Past its end-of-turn line it is asked when its turn ends; past its mid-turn line it is asked straight away and told not to start anything new. Either way it can compact, put it off with a reason, or keep working, until the hard limit: past that Smart Session compacts it when its turn ends.">
         <SettingsCard>
           <SettingsSwitch label="Smart Compact" hint={settings.enabled ? "On. Context notices, and the question at the end-of-turn and mid-turn lines." : "Off. Nothing is asked and nothing is compacted."}
             value={settings.enabled} disabled={saving} onValueChange={(enabled) => void save({ enabled }, enabled ? "Smart Compact on" : "Smart Compact off")} />
@@ -231,6 +231,9 @@ export function makeSettings(client: PluginClientContext) {
             initialValue={String(savedLines.small)} disabled={off} error={fieldProblem(small)} onChangeText={edit("small")} />
           <SettingsInput key={`smallNow-${inputKey}`} label="Smaller windows · mid-turn (%)" hint={`At ${smallNow ?? "—"}% (about ${smallNow === null ? "—" : formatCompactTokens((smallNow / 100) * 200_000)} tokens) it is asked straight away to finish its step and compact. Default ${DEFAULT_THRESHOLDS.small.now}.`}
             initialValue={String(savedLines.smallNow)} disabled={off} error={fieldProblem(smallNow) ?? smallPair} onChangeText={edit("smallNow")} />
+          <SettingsSelect label="Hard limit" hint={`Past ${settings.hardLimitPct}% of any window an agent is told to end its turn, and is compacted when it does, whether or not it agreed. A conversation that fills up anyway is compacted at once, and the messages it refused are sent again.`}
+            value={String(settings.hardLimitPct)} options={[...new Set([...HARD_LIMIT_CHOICES, settings.hardLimitPct])].sort((a, b) => a - b).map((pct) => ({ label: pct === DEFAULT_HARD_LIMIT ? `${pct}% (default)` : `${pct}%`, value: String(pct) }))}
+            disabled={off} onValueChange={(value) => void save({ hardLimitPct: Number(value) }, `Hard limit ${value}%`)} />
           {draft !== null ? <>
             <SettingsAction label="Apply the new lines" hint={changed ? `Large ${large}% then ${largeNow}% · small ${small}% then ${smallNow}%` : valid ? "Nothing to apply yet" : "Fix the lines above first"} actionLabel="Save" disabled={!changed || off}
               onPress={() => void save({ thresholds: { ...settings.thresholds, large: withCompactThreshold(settings.thresholds.large, large!, largeNow!), small: withCompactThreshold(settings.thresholds.small, small!, smallNow!) } }, `Smart Compact asks at ${large}% / ${largeNow}% and ${small}% / ${smallNow}%`)} />

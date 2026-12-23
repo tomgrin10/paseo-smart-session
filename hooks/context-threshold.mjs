@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 
 import { askable, compose } from "./ask.mjs";
 import { recordNowAsk, shouldAskNow } from "./asks.mjs";
-import { BANDS, DEFAULT_THRESHOLDS, detachedOnce, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
+import { BANDS, DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, detachedOnce, isManaged, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
 import { BRIDGE } from "./ask.mjs";
 import { clearPending, pluginDir, readPending, statePath } from "./pointer.mjs";
 
@@ -81,6 +81,15 @@ function advice(band, pct, used, max, path) {
   return lines.join(" ");
 }
 
+/** Past the hard limit: the one line that is an instruction, not a question. */
+function endNow(now, path) {
+  return [
+    `This conversation is ${now.pct}% full (${now.used.toLocaleString()} of ${now.max.toLocaleString()} tokens). End this turn now.`,
+    `Start nothing new. ${path === null ? "Write down your task state" : `Bring your state file up to date (${path})`} in one step, then stop: Smart Session compacts this session as soon as the turn ends and you carry on from there.`,
+    "If it fills up first, every message to it fails.",
+  ].join(" ");
+}
+
 async function main() {
   if (isPublishHelper()) return;
   const raw = await new Promise((resolve) => {
@@ -123,13 +132,28 @@ async function main() {
   // A compaction resets the epoch: the window emptied, so the warnings should be
   // available again. Detected as a large drop rather than any drop, because usage
   // wobbles by a few tokens between turns.
-  if (latch.lastUsed > 0 && now.used < latch.lastUsed * 0.6) latch.fired = [];
+  if (latch.lastUsed > 0 && now.used < latch.lastUsed * 0.6) {
+    latch.fired = [];
+    delete latch.hardAt;
+  }
   latch.lastUsed = now.used;
 
   const reached = BANDS.filter((band) => now.pct >= now.profile[band]);
   const crossed = reached.filter((band) => !latch.fired.includes(band));
   latch.fired = [...new Set([...latch.fired, ...crossed])];
   writeLatch(latchPath, latch);
+
+  // Past the hard limit there is nothing to ask: Smart Session compacts it when this turn ends, and only the end of the
+  // turn is missing. Said again at each further percent, whatever the agent deferred or was told before.
+  const settings = readSettings();
+  if (settings.enabled && isManaged() && now.pct >= (settings.hardLimitPct ?? DEFAULT_HARD_LIMIT)) {
+    if (now.pct > (latch.hardAt ?? 0)) {
+      latch.hardAt = now.pct;
+      writeLatch(latchPath, latch);
+      parts.push(endNow(now, statePath()));
+    }
+    return emit(sessionId, parts, pending, detached);
+  }
 
   // Past the upper line, the question replaces the description: it says everything
   // the band line would, and two messages about the same moment read as two.

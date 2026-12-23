@@ -378,10 +378,11 @@
   `server/hooklib/asks.mjs` (ledger), so they never disagree about whether to speak. A saved settings file
   without `now` keeps its `compact` as the lower line and gains the default distance above it.
   User-facing words for both lines live in `shared/compact-lines.ts`.
-- Smart Compact sends an agent at most two things, and `sendToAgent` has exactly two call sites (both in
-  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache` or
-  `last-resort` one, through the same queue row and send), and, when that agent
-  requests one, a continuation message after it lands. Anything else it needs to hear comes from a hook. Adding a third is a design change, not a
+- Smart Compact says at most two things of its own to an agent, and `sendToAgent` has exactly two call sites (both in
+  `server/compaction-tick.ts`, through the tick's `io`): the `/compact` the agent asked for (or an `idle-cache`,
+  `last-resort` or `full` one, through the same queue row and send), and, when that agent
+  requests one, a continuation message after it lands. The third send is not its words: the messages a full
+  conversation refused, sent again as they were (`resend`, `never-stuck-full`). Anything else it needs to hear comes from a hook. Adding a third is a design change, not a
   patch — if you think you need one, check `RESEARCH.md` §3.4 first, because it probably records why
   the hook route you are about to reimplement does not work. Session Guard's messages are separate
   and are listed in its own section.
@@ -429,6 +430,29 @@
   hook out; a cancelled request's retry carries no continuation (`retryRequest`); and `hooks/cancelled.mjs` never takes
   the queued continuation for the message that replaced the turn (`isQueuedContinuation`), so a Stop stays a Stop.
   Only queue rows get one. Tests: `continuation-queued.test.ts`.
+- **Invariant (`never-stuck-full`): an agent whose turn failed because its conversation is full is compacted at once, by
+  itself, and then hears every message it refused, once each, in order, from whoever wrote it. If that can't be done,
+  the person is told once.** Three parts:
+  - **Before:** the hard limit (`settings.hardLimitPct`, default 90%, any window). It caps `lastResortLine`, and past it
+    `hooks/context-threshold.mjs` tells a managed agent still in its turn to end it now, again at each further percent,
+    deferral or not. The `/compact` goes out when the turn ends, like every last-resort one.
+  - **After:** `agent.turn_ended` with an error `conversationFull` knows (`shared/full.ts`; the list and its examples are
+    word for word Follow-up's `shared/full-words.ts`, change both) → `recoverFull` (`server/full.ts`) queues a row
+    `origin: "full"`; the recorder's minute pass finds one whose event was missed. What it refused is read from the
+    timeline (`planFull`), again right before the `/compact` goes out: messages with nothing after them but that error.
+    A message the agent had begun to work on is carried on by the continuation instead; Follow-up's Retry and batches
+    are nobody's message. Their texts wait in `resend/<rowId>.json` (0600), deleted once sent. Each goes out with a fixed
+    id per row, and Paseo delivers an id once, so a crash repeats none. No continuation is queued behind this
+    `/compact`: if it fails, that would only be refused too. At most `FULL_LIMIT` an hour per agent.
+  - **Who does it:** whoever compacts sends the messages again. If the conversation was compacted since the failed turn,
+    the row settles as done with nothing of ours sent. Follow-up reads `handlesFull`/`handlesFullFor` at the top of
+    `compactions.json` and the row (`createdAt`, `state`, `confirmedAt`, `error`, `resend`), and shows its own card only
+    when a row failed or none came: those names are a contract. The chat says a failure itself only without Follow-up.
+  - A request dropped after `LOST_CAP_MS` is said in the chat (`sayInChat`, a `compaction-notice` row), never silent.
+  - Codex has no hooks and compacts outside any turn: only its timeline rows say how it went (`compactOutcome`).
+    A failed one also reads `completed`, with the error right behind it. Full, Codex also compacts itself on the next
+    message and answers only that one; what it had refused before is still sent again (`FullPlan.left`).
+  Root cause it fixes (2026-12-23) is at the code. Tests: `full.test.ts`, `hooks.test.ts`, `owns-compaction.test.ts`.
 - **Invariant (`idle-cache`): "Compact before the prompt cache expires" compacts an idle session once per idle spell,
   inside its cache's last minute, and only what the person turned it on for.** Off by default (`settings.idleCompact`,
   `shared/idle-compact.ts`). The idle spell starts at the session's last main-thread turn end, which the `Stop` hook
@@ -463,7 +487,7 @@
     applies at the next open.
   - **The last resort** (`server/last-resort.ts`, fed by the recorder's minute listing, no daemon read of its own):
     a marked session past `lastResortLine` (`shared/thresholds.ts`: the mid-turn line plus 3 on a small window, 93%,
-    plus 15 on a large one, 55%; at most 95) gets a row `origin: "last-resort"` with its state file and the default
+    plus 15 on a large one, 55%; never above the hard limit, so 90% on a small one by default) gets a row `origin: "last-resort"` with its state file and the default
     continuation, deferral or not, unless it is archived, a publish helper, held by Session Guard, has a row pending or
     in flight, or had a row within `LAST_RESORT_COOLDOWN_MS`. The tick delivers it when the turn ends; a turn that runs
     on hits Claude Code's own block at the window less 3,000 tokens, which ends it. A cancel is retried like the

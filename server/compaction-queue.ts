@@ -12,9 +12,13 @@ import { join } from "node:path";
 import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
 
 import { cancelledError, confirmation, LEGACY_GONE, LOST_CAP_MS, retryRequest, retryVerdict, type Cancellation, type CompactionRequest, type RetryVerdict } from "../shared/governor.ts";
+import { FULL_PROVIDERS } from "../shared/full.ts";
 import { dataDir } from "./store.ts";
 
 const queuePath = () => join(dataDir(), "compactions.json");
+
+/** Read by Follow-up: whether Smart Session frees full conversations here, and whose (`server/full.ts`). */
+let handles: { handlesFull: boolean; handlesFullFor: readonly string[] } = { handlesFull: false, handlesFullFor: [] };
 
 let tail: Promise<unknown> = Promise.resolve();
 
@@ -66,12 +70,28 @@ async function writeAll(items: CompactionRequest[]): Promise<void> {
   await mkdir(dataDir(), { recursive: true });
   const target = queuePath();
   const temp = `${target}.${randomUUID()}.tmp`;
-  await writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), "utf8");
+  await writeFile(temp, JSON.stringify({ version: 1, ...handles, items }, null, 2), "utf8");
   await rename(temp, target);
 }
 
 export const queue = {
   list: (): Promise<CompactionRequest[]> => serialize(readAll),
+
+  /** Says at the top of the file whether full conversations are handled; written only when it says something else. */
+  announceFull: (on: boolean): Promise<void> =>
+    serialize(async () => {
+      handles = { handlesFull: on, handlesFullFor: on ? FULL_PROVIDERS : [] };
+      let said: unknown = null;
+      try {
+        const file = JSON.parse(await readFile(queuePath(), "utf8")) as { handlesFull?: unknown; handlesFullFor?: unknown };
+        said = [file.handlesFull, file.handlesFullFor];
+      } catch (error) {
+        // A file that can't be read is left as it is: writing it would drop its rows.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+        if (!on) return;
+      }
+      if (JSON.stringify(said) !== JSON.stringify([handles.handlesFull, handles.handlesFullFor])) await writeAll(await readAll());
+    }),
 
   /**
    * Queues an agent's request, or joins the one it already has waiting.
@@ -89,11 +109,19 @@ export const queue = {
     continueAfterCompaction: boolean;
     continuationMessage: string | null;
     /** `idle-cache` for "Compact before the prompt cache expires"; absent for an agent's own request. */
-    origin?: "idle-cache" | "last-resort";
+    origin?: "idle-cache" | "last-resort" | "full";
+    resend?: readonly string[];
   }): Promise<{ request: CompactionRequest; joined: boolean }> =>
     serialize(async () => {
       const items = await readAll();
       const waiting = items.find((item) => item.agentId === input.agentId && item.state === "pending");
+      if (waiting !== undefined && input.origin === "full" && waiting.origin === undefined) {
+        // The agent asked before it was full: its reason, state file and continuation stand.
+        // Follow-up matches it to the failed turn by when it was made, so it counts as made now.
+        Object.assign(waiting, { origin: "full", createdAt: new Date().toISOString(), resend: [...input.resend ?? []], continueAfterCompaction: waiting.continueAfterCompaction || input.continueAfterCompaction });
+        await writeAll(items);
+        return { request: waiting, joined: true };
+      }
       if (waiting !== undefined) {
         Object.assign(waiting, {
           reason: input.reason,
@@ -102,7 +130,9 @@ export const queue = {
           continuationMessage: input.continuationMessage,
         });
         // The agent's own ask outranks an idle-cache one: it is no longer the plugin's compaction.
-        if (input.origin === undefined) delete waiting.origin;
+        // A full conversation stays one: what it refused is still owed.
+        if (input.origin === undefined && waiting.origin !== "full") delete waiting.origin;
+        if (input.origin === "full") Object.assign(waiting, { origin: "full", createdAt: new Date().toISOString(), resend: [...input.resend ?? []] });
         await writeAll(items);
         return { request: waiting, joined: true };
       }
@@ -128,6 +158,7 @@ export const queue = {
         cancelledAt: null,
         cancelCause: null,
         ...(input.origin === undefined ? {} : { origin: input.origin }),
+        ...(input.resend === undefined ? {} : { resend: [...input.resend] }),
       };
       items.push(request);
       await writeAll(items);

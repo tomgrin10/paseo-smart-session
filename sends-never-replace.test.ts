@@ -200,7 +200,7 @@ test("only an older host's refusal is sent again; any other failure may have arr
 
 test("every send in server/ goes through sendQueued", () => {
   // publish-as talks only to the helper it just created, whose first turn is its own.
-  const allowed = new Set(["server/daemon.ts", "server/report-send.ts", "server/guard/client.ts", "server/publish-as.ts"]);
+  const allowed = new Set(["server/daemon.ts", "server/report-send.ts", "server/guard/client.ts", "server/full.ts", "server/publish-as.ts"]);
   const files = (readdirSync("server", { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).map((file) => `server/${file}`);
   const direct = files.filter((file) => /\.send(Agent)?Message\(|\.ref\([^)]*\)\.send\(/.test(readFileSync(file, "utf8")));
   assert.deepEqual(direct.filter((file) => !allowed.has(file)), []);

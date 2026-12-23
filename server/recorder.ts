@@ -21,6 +21,7 @@ import { forgetAccountUse, logAccountUse } from "./account-log.ts";
 import { readAgents, readProviderUsage, sendToAgent, withDaemon, type AgentRow } from "./daemon.ts";
 import { forgetWindowUsage, updateWindowUsage } from "./window-usage.ts";
 import { placementKey } from "../shared/account-log.ts";
+import { observeFull } from "./full.ts";
 import { queueLastResort } from "./last-resort.ts";
 import { heldAgents } from "./idle-compact.ts";
 import { readSettings } from "./settings.ts";
@@ -250,6 +251,8 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     try { contextHub.publish(agents, at); } catch (error) { console.error("[smart-session] context push failed", String(error)); }
     // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
     await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
+    // A full conversation whose failed turn was missed: a reload, or a hold that ended since (`server/full.ts`).
+    await observeFull(client, agents).catch((error) => console.error("[smart-session] could not look for full conversations", String(error)));
     const moves = await logAccountUse(snapshot, agents).catch((error) => { console.error("[smart-session] could not log account use", String(error)); return []; });
     await noteWindowUsage(snapshot, agents).catch((error) => console.error("[smart-session] could not update the window's cost", String(error)));
     // A background job that ended unheard, or work a move cut off, wakes its agent once, from this same listing

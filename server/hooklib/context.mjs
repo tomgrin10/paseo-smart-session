@@ -10,7 +10,7 @@
  * on the hot path, and the newest row is the only one that matters.
  */
 
-import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { pluginDir } from "./pointer.mjs";
@@ -57,6 +57,14 @@ export const DEFAULT_SETTINGS = {
 };
 
 /** The plugin's settings are the single source of truth when they exist. */
+/** Mirrors `DEFAULT_HARD_LIMIT` in shared/thresholds.ts (tested). */
+export const DEFAULT_HARD_LIMIT = 90;
+
+/** Whether Smart Session compacts this session itself (`server/last-resort.ts` writes the marker at session open). */
+export function isManaged(agentId = process.env.PASEO_AGENT_ID) {
+  return typeof agentId === "string" && agentId !== "" && existsSync(join(pluginDir(), "managed", `${safeId(agentId)}.json`));
+}
+
 export function readSettings() {
   try {
     const raw = JSON.parse(readFileSync(join(pluginDir(), "settings.json"), "utf8"));
@@ -76,6 +84,7 @@ export function readSettings() {
         large: withUpperLine(merged.large, DEFAULT_THRESHOLDS.large),
         small: withUpperLine(merged.small, DEFAULT_THRESHOLDS.small),
       },
+      hardLimitPct: typeof raw.hardLimitPct === "number" ? Math.round(Math.min(95, Math.max(50, raw.hardLimitPct))) : DEFAULT_HARD_LIMIT,
     };
   } catch {
     return DEFAULT_SETTINGS;

@@ -71,9 +71,13 @@ export const CompactionRequestSchema = z.object({
    * "Compact before the prompt cache expires", which the person turned on (`shared/idle-compact.ts`). Never retried
    * after a cancel and never followed by a continuation. `last-resort` when the session passed the last-resort line
    * (`lastResortLine`) with no compaction of its own: Smart Session's own, with the state file and a continuation,
-   * retried like the agent's own.
+   * retried like the agent's own. `full` when a turn failed because the conversation is full (`server/full.ts`).
    */
-  origin: z.enum(["idle-cache", "last-resort"]).optional(),
+  origin: z.enum(["idle-cache", "last-resort", "full"]).optional(),
+  /** `full` only: the ids of the messages it refused, which Smart Session sends again after the compaction. */
+  resend: z.array(z.string()).optional(),
+  /** When those went out. */
+  resentAt: z.string().optional(),
   /** When startup re-queued it after a restart lost it (`queue.recoverLost`); absent otherwise. */
   recoveredAt: z.string().optional(),
 });
@@ -182,6 +186,7 @@ export function compactionLine(item: CompactionRequest | undefined, now: number)
   if (item === undefined) return "None yet";
   if ((item.state === "pending" || item.state === "sending") && item.origin === "idle-cache") return "Queued · before the prompt cache expires";
   if ((item.state === "pending" || item.state === "sending") && item.origin === "last-resort") return "Queued · past the last-resort line, sent when this turn ends";
+  if ((item.state === "pending" || item.state === "sending") && item.origin === "full") return "Conversation full · compacting it now";
   if (item.state === "pending" || item.state === "sending") return item.attempt > 0 ? `Interrupted · retry ${item.attempt} sent when idle` : "Queued · sent when this turn ends";
   if (item.state === "failed") return `Failed ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   if (item.state === "cancelled" && item.origin === "idle-cache") return `Skipped · busy or too late · ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
@@ -201,7 +206,7 @@ export function compactionLine(item: CompactionRequest | undefined, now: number)
   const when = formatRelative(confirmed, now);
   const sizes = item.preTokens !== null && item.postTokens !== null ? ` · ${formatCompactTokens(item.preTokens)} → ${formatCompactTokens(item.postTokens)}` : "";
   const continued = continuationNote(item, Date.parse(confirmed), now);
-  const why = item.origin === "idle-cache" ? " · before the prompt cache expired" : item.origin === "last-resort" ? " · at the last-resort line" : "";
+  const why = item.origin === "idle-cache" ? " · before the prompt cache expired" : item.origin === "last-resort" ? " · at the last-resort line" : item.origin === "full" ? " · the conversation was full" : "";
   return `${when}${sizes}${why}${item.attempt > 0 ? ` · on retry ${item.attempt}` : ""}${continued === null ? "" : ` · ${continued}`}`;
 }
 
@@ -285,6 +290,7 @@ export function retryRequest(item: CompactionRequest, id: string, createdAt: str
     cancelCause: null,
     // A last-resort retry is still the last resort: its card and Last compaction say so.
     ...(item.origin === "last-resort" ? { origin: "last-resort" as const } : {}),
+    ...(item.origin === "full" ? { origin: "full" as const, resend: item.resend ?? [] } : {}),
   };
 }
 

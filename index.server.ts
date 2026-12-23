@@ -25,7 +25,9 @@ import { summarizeSpend } from "./server/spend.ts";
 import { countEnrolled, enrolledSince, listEnrolment, readSettings, setEnrolled, stateWrittenAt, writeSettings } from "./server/settings.ts";
 import { dataDir, newestUsage, readUsage } from "./server/store.ts";
 import {
+  COMPACTION_NOTICE_KIND,
   budgetStatus,
+  compactionNoticeRuntime,
   contextStatus,
   getSettings,
   installStatus,
@@ -56,7 +58,8 @@ import { effectiveAt } from "./shared/usage.ts";
 // whether or not anything is looking at it. See server/recorder.ts.
 import "./server/recorder.ts";
 // Same: the governor owns the compaction queue and its delivery timer.
-import { queue } from "./server/governor.ts";
+import { queue, turnEnded } from "./server/governor.ts";
+import { chatNotice } from "./server/full.ts";
 import { undisposedForRequest, unmappedForRequest } from "./server/unmapped-items.ts";
 // Same again: this one registers the plugin's hooks with Claude Code on load. The
 // `Stop` hook is what asks a session to compact itself, so an install without it
@@ -105,6 +108,7 @@ export default function contribute(host: PluginServerContext) {
   // Paseo 0.16+: Smart Session's forecast and every ZeroSub account in Paseo's own usage card.
   contributeUsageSource(server);
   const removeReport = contributeReport(server, invoke);
+  const removeFull = contributeFull(server);
   server.handle(usageCardsStatus, async () => {
     try {
       return await usageCards();
@@ -325,7 +329,28 @@ export default function contribute(host: PluginServerContext) {
   // The recorder and governor register their timers in this shared lifecycle.
   // Paseo waits for this cleanup before stopping the plugin subprocess.
   // The held daemon connection closes last, after every feature that might still be using it.
-  return () => runTeardowns([removeDisplayFeed, removeSessionMcp, removeGuard, removeHistoryShed, removeReport, ...lifecycle.teardowns.splice(0), closeDaemon]);
+  return () => runTeardowns([removeDisplayFeed, removeSessionMcp, removeGuard, removeHistoryShed, removeReport, removeFull, ...lifecycle.teardowns.splice(0), closeDaemon]);
+}
+
+/**
+ * A full conversation is compacted when its turn fails (`never-stuck-full`), and what a person has to know about a
+ * compaction is a row in the chat. Only an RPC handler receives the API that can append one, so the plugin calls itself
+ * once to get it.
+ */
+function contributeFull(server: PluginServerContext): () => void {
+  let paseo: PluginHandlerContext["paseo"] | null = null;
+  server.handle(compactionNoticeRuntime, (_, context) => { paseo = context.paseo; return { ok: true }; });
+  chatNotice.write = async (agentId, id, text) => {
+    if (paseo === null) await withDaemon(async (client) => { await client.invokePluginRpc?.("smart-session", compactionNoticeRuntime.name, {}); });
+    if (paseo === null) throw new Error("Plugin runtime API is unavailable.");
+    await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id, kind: COMPACTION_NOTICE_KIND, version: 1, data: { text, at: new Date().toISOString() } });
+  };
+  // Never awaited: a compaction sent from here starts a turn of the same agent.
+  const removeTurnEnded = server.on("agent.turn_ended", (event) => turnEnded(event.agent.id, event.outcome.kind === "failed" ? event.outcome.error.message : null));
+  return () => {
+    chatNotice.write = null;
+    removeTurnEnded();
+  };
 }
 
 /**

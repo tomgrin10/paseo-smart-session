@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 
 import { managedFor } from "./server/install.ts";
 import { resumeInstructions } from "./shared/governor.ts";
-import { DEFAULT_THRESHOLDS, profileFor } from "./shared/thresholds.ts";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, profileFor } from "./shared/thresholds.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -155,6 +155,34 @@ test("settings on disk override the hook's built-in bands", async () => {
     ),
   );
   assert.match(advice, /worth compacting now/, "10% of a million, under a 7% compact band");
+});
+
+test("past the hard limit a managed agent still in its turn is told to end it, again at each further percent (never-stuck-full)", async () => {
+  // @ts-expect-error -- a dependency-free hook module with no type declarations.
+  const mirror = (await import("./server/hooklib/context.mjs")) as { DEFAULT_HARD_LIMIT: number };
+  assert.equal(mirror.DEFAULT_HARD_LIMIT, DEFAULT_HARD_LIMIT);
+  const home = mkdtempSync(join(tmpdir(), "ss-hook-"));
+  const data = join(home, "plugin-data", "smart-session");
+  mkdirSync(join(data, "managed"), { recursive: true });
+  mkdirSync(join(data, "asks"), { recursive: true });
+  // It deferred: past the hard limit that no longer counts.
+  writeFileSync(join(data, "asks", "a1.json"), JSON.stringify({ deferredUntil: new Date(Date.now() + 3_600_000).toISOString(), deferReason: "mid-refactor", deferredAt: new Date().toISOString() }));
+  const dir = mkdtempSync(join(tmpdir(), "ss-hook-"));
+  const at = (pct: number) => runHook("hooks/context-threshold.mjs", { session_id: "hard", transcript_path: transcript(dir, pct * 10_000 + 100, "claude-opus-5"), cwd: dir, hook_event_name: "PostToolUse" }, { PASEO_HOME: home, PASEO_AGENT_ID: "a1" });
+  assert.doesNotMatch(await at(91), /End this turn now/, "Claude Code's own auto-compact still runs in it");
+  writeFileSync(join(data, "managed", "a1.json"), "{}");
+  assert.doesNotMatch(await at(89), /End this turn now/);
+  assert.match(await adviceFrom(await at(91)), /91% full .* End this turn now\./);
+  assert.equal(await at(91), "", "once per percent");
+  assert.match(await at(92), /End this turn now/);
+  assert.doesNotMatch(await at(20), /End this turn now/, "compacted");
+  assert.match(await at(91), /End this turn now/, "and it can fill up again");
+  writeFileSync(join(data, "settings.json"), JSON.stringify({ hardLimitPct: 75 }));
+  await at(10);
+  assert.match(await at(76), /End this turn now/, "the person's own limit");
+  writeFileSync(join(data, "settings.json"), JSON.stringify({ enabled: false }));
+  await at(10);
+  assert.doesNotMatch(await at(95), /End this turn now/, "off is off");
 });
 
 test("a subagent's usage is not mistaken for the main thread's", async () => {
