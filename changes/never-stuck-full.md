@@ -1,0 +1,3 @@
+- An agent no longer gets stuck on a full conversation ("Prompt is too long"). It is compacted right away, and the messages it refused are sent again, once each and in order. For Claude and Codex.
+- New setting **Hard limit** (90% by default): past it an agent is told to end its turn, and is compacted when it does, even if it put that off.
+- When a compaction an agent asked for is dropped, or a full conversation can't be compacted, the chat says so.

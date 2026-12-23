@@ -11,7 +11,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 
 import { dataDir } from "./store.ts";
-import { DEFAULT_THRESHOLDS, normalizeThresholds, type Thresholds } from "../shared/thresholds.ts";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, normalizeHardLimit, normalizeThresholds, type Thresholds } from "../shared/thresholds.ts";
 import { DEFAULT_SHED_THRESHOLDS, normalizeShedThresholds, type ShedThresholds } from "../shared/history-shed.ts";
 import { DEFAULT_REPORT_SETTINGS, normalizeReportSettings, type ReportSettings } from "../shared/accounts-report.ts";
 import { DEFAULT_IDLE_COMPACT, normalizeIdleCompact, type IdleCompactSettings } from "../shared/idle-compact.ts";
@@ -37,6 +37,8 @@ export interface Settings {
    * 1M session is asked at 300k rather than being left to drift to 850k.
    */
   readonly thresholds: Thresholds;
+  /** The hard limit, in percent of the window: past it a session is compacted when its turn ends, asked or not. */
+  readonly hardLimitPct: number;
   /** A state file older than this is treated as not describing the current work. */
   readonly freshStateMinutes: number;
   /**
@@ -120,6 +122,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   thresholds: DEFAULT_THRESHOLDS,
+  hardLimitPct: DEFAULT_HARD_LIMIT,
   freshStateMinutes: 30,
   showPill: true,
   autoEnrol: true,
@@ -150,6 +153,7 @@ export async function readSettings(): Promise<Settings> {
       // feature they are upgrading into can only ask, so it starts on.
       enabled: raw.enabled !== false,
       thresholds: normalizeThresholds(raw.thresholds),
+      hardLimitPct: normalizeHardLimit(raw.hardLimitPct),
       freshStateMinutes: clamp(raw.freshStateMinutes ?? DEFAULT_SETTINGS.freshStateMinutes, 1, 24 * 60),
       showPill: raw.showPill !== false,
       autoEnrol: raw.autoEnrol !== false,
@@ -176,6 +180,7 @@ export async function writeSettings(patch: Partial<Settings>): Promise<Settings>
   const settings: Settings = {
     enabled: next.enabled !== false,
     thresholds: normalizeThresholds(next.thresholds),
+    hardLimitPct: normalizeHardLimit(next.hardLimitPct),
     freshStateMinutes: clamp(next.freshStateMinutes, 1, 24 * 60),
     showPill: next.showPill !== false,
     autoEnrol: next.autoEnrol !== false,

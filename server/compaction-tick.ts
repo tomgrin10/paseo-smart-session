@@ -28,6 +28,8 @@ import { readCompactionEvents, type CompactionEvent } from "./compaction-events.
 import { readSettings } from "./settings.ts";
 import { dueTurnEnds, queueIdleCompactions } from "./idle-compact.ts";
 import { IDLE_MARGIN_MS, IDLE_SKIPPED } from "../shared/idle-compact.ts";
+import { conversationFull, DROPPED_NOTICE, type FullPlan } from "../shared/full.ts";
+import { dropStash, failedOwing, failFull, failResend, owesResend, sayInChat, settleFailed, settleFreed, writePlan } from "./full.ts";
 
 /** The daemon, as the tick uses it. The two `sendToAgent` calls below are Smart Compact's only messages. */
 export interface TickIo<C> {
@@ -39,8 +41,50 @@ export interface TickIo<C> {
   withdraw?(client: C, agentId: string, messageId: string): Promise<boolean>;
   /** The daemon's `server_info.version`, or null; decides whether the continuation can go right behind the /compact. */
   daemonVersion?(client: C): string | null;
+  /** What a full conversation owes, from its timeline (`never-stuck-full`). */
+  readPlan?(client: C, agentId: string): Promise<FullPlan>;
+  /** What the timeline says became of a `/compact` sent at `since`, or null while it says nothing. */
+  readCompactOutcome?(client: C, agentId: string, since: number): Promise<{ at: string } | { failed: string } | null>;
+  /** The compaction that freed the conversation after `since`, or null. */
+  readFreed?(client: C, agentId: string, since: number): Promise<{ at: string; by: string | null; texts: readonly string[] } | null>;
+  /** Sends a compacted full conversation the messages it had refused. */
+  resend?(client: C, row: CompactionRequest): Promise<void>;
 }
 
+/** A full conversation is the largest there is, so its compaction gets longer than the usual watch. */
+const FULL_WATCH_MS = 15 * 60_000;
+/** How long after its `/compact` went out a session at rest, with nothing compacted, has failed. */
+const FULL_SETTLE_MS = 60_000;
+/** How long one agent's timeline may fail to be read before its full conversation is given up. */
+const UNREAD_MS = 5 * 60_000;
+/** Since when, by row. */
+const unread = new Map<string, number>();
+
+/**
+ * One agent's timeline, read for one row. A read that fails is that agent's trouble alone (`never-stuck-full`): it is
+ * logged, the other agents' rows go on, and past `UNREAD_MS` the row is failed and said. Root cause this guards
+ * against (review, 2026-12-23): it threw out of the tick, at the same row every tick, so nobody after it was compacted.
+ */
+async function reading<T>(row: { id: string; agentId: string }, read: () => Promise<T>): Promise<{ value: T } | null> {
+  try {
+    const value = await read();
+    unread.delete(row.id);
+    return { value };
+  } catch (error) {
+    const since = unread.get(row.id) ?? Date.now();
+    unread.set(row.id, since);
+    console.error(`[smart-session] could not read ${row.agentId.slice(0, 8)}'s timeline for its full conversation`, String(error));
+    if (Date.now() - since > UNREAD_MS) {
+      unread.delete(row.id);
+      grading.delete(row.agentId);
+      await failUnlanded(row.id, "its chat could not be read");
+    }
+    return null;
+  }
+}
+
+/** The state of a failed full conversation's agent when it was last looked at: only a change is worth another read. */
+const lookedAt = new Map<string, string>();
 
 /**
  * How long to keep watching an agent after a compaction, to record what it
@@ -62,6 +106,8 @@ const grading = new Map<
     deliveredAt: string;
     preTokens: number | null;
     until: number;
+    /** A full conversation's, with when its `/compact` left: whether it worked is decided sooner, and said. */
+    full?: number;
     /** Set when Paseo queued it: a person's turn may have started first, and it waits behind that one. */
     queued?: { compactId: string; continuationId: string };
   }
@@ -88,7 +134,7 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
   // the Stop hook's records on disk, so a reload re-arms it (`server/idle-compact.ts`).
   const due = await dueTurnEnds(settings.idleCompact);
   // No queued work, nothing to land, nothing owed and nobody due means no reason to open a connection.
-  if (pending.length === 0 && grading.size === 0 && !owing && due.size === 0) return;
+  if (pending.length === 0 && grading.size === 0 && !owing && due.size === 0 && !listed.some(resendDue) && failedOwing(listed).length === 0) return;
 
   await io.withDaemon(async (client) => {
     const agents = new Map<string, AgentRow>();
@@ -103,6 +149,7 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
         // session's own PostCompact hook says otherwise. Either way this decides it for good.
         grading.delete(agentId);
         await settleUnlanded(watch.requestId);
+        if (watch.full) await failUnlanded(watch.requestId);
         continue;
       }
       // Still waiting in Paseo's queue a tick later: it goes back to ours, which checks again before it sends.
@@ -119,9 +166,25 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       }
       // The session's PostCompact/SessionStart:compact hook recorded it after delivery: confirmed now, whatever the
       // agent is doing. A person's message right after the compaction keeps it busy past any watch (2026-11-23).
-      const recorded = confirmation({ agentId, state: "sent", settledAt: watch.deliveredAt, confirmedAt: null, postTokens: null }, events);
+      let recorded = confirmation({ agentId, state: "sent", settledAt: watch.deliveredAt, confirmedAt: null, postTokens: null }, events);
+      const rested = agent.status === "idle" || agent.status === "error";
+      if (watch.full && recorded === null && rested) {
+        const since = watch.full;
+        const read = await reading({ id: watch.requestId, agentId }, async () => await io.readCompactOutcome?.(client, agentId, since) ?? null);
+        if (read === null) continue;
+        const outcome = read.value;
+        if (outcome !== null && "at" in outcome) recorded = outcome.at;
+        // Codex compacts outside any turn, so a session at rest without an answer may still be at it: only its own words,
+        // or a Claude session at rest for a while, say that it failed.
+        else if (outcome !== null || (agent.provider.startsWith("claude") && Date.now() - Date.parse(watch.deliveredAt) > FULL_SETTLE_MS)) {
+          grading.delete(agentId);
+          await failUnlanded(watch.requestId, outcome === null ? undefined : outcome.failed);
+          continue;
+        }
+      }
       const idle = agent.status === "idle" && agent.usedTokens !== null;
       if (recorded === null) {
+        if (watch.full) continue; // Its size is no evidence: a refused turn may report none.
         // Landed means the context really emptied. A wobble of a few tokens, or an idle session with no reading
         // from before, proves nothing: a cancelled /compact leaves the session idle at the same size.
         if (!idle || !landed(watch.preTokens, agent.usedTokens as number)) continue;
@@ -133,6 +196,37 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
 
     // Continue what landed: at the next idle moment, unless a prompt that came first already carried it.
     const sentTo = await continueOwed(io, client, agents, events);
+
+    // Ours failed, and somebody's own /compact worked since: what it had refused is still owed.
+    for (const row of failedOwing(listed)) {
+      const agent = agents.get(row.agentId);
+      if (agent === undefined || (agent.status !== "idle" && agent.status !== "error")) continue;
+      const state = `${agent.status} ${agent.updatedAt ?? Date.now()}`;
+      if (lookedAt.get(row.id) === state) continue;
+      try {
+        const freed = await io.readFreed?.(client, row.agentId, Date.parse(row.settledAt ?? row.createdAt)) ?? null;
+        if (freed === null || await settleFailed(row, freed)) lookedAt.set(row.id, state);
+      } catch (error) {
+        console.error(`[smart-session] could not see whether ${row.agentId.slice(0, 8)} was compacted since`, String(error));
+      }
+    }
+
+    // Then what a full conversation had refused, behind its continuation.
+    for (const row of (await queue.list()).filter(resendDue)) {
+      // Longer than its continuation's own cap, so one that is dropped doesn't take the messages with it. Past this it is
+      // said, not forgotten.
+      if (Date.now() - Date.parse(row.confirmedAt as string) > LOST_CAP_MS) {
+        await failResend(row);
+        continue;
+      }
+      if (row.continueAfterCompaction && row.resumedVia === null) continue;
+      sentTo.add(row.agentId);
+      try {
+        await io.resend?.(client, row);
+      } catch (error) {
+        console.error(`[smart-session] could not send ${row.agentId.slice(0, 8)} its refused messages again; trying once more`, String(error));
+      }
+    }
 
     // Queued here, delivered below in this same pass: the cache won't wait another tick.
     if (due.size > 0) {
@@ -156,6 +250,9 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       // the session 26 minutes later.
       if (agent?.archivedAt || ((agent === undefined || agent.status === "closed") && Date.now() - Date.parse(item.createdAt) > LOST_CAP_MS)) {
         await queue.update(item.id, { state: "failed", error: GONE, settledAt: new Date().toISOString() });
+        // Never silently (2026-12-23: three requests of one agent ended here and nobody knew).
+        console.warn(`[smart-session] ${item.agentId.slice(0, 8)}'s compaction request was dropped: ${agent === undefined ? "Paseo doesn't list the session" : agent.archivedAt ? "archived" : "closed"}`);
+        if (!agent?.archivedAt) await sayInChat(item.agentId, `smart-session-dropped-${item.id}`, DROPPED_NOTICE);
         continue;
       }
       if (agent === undefined || agent.status === "closed") continue;
@@ -169,7 +266,8 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
         await queue.update(item.id, { state: "cancelled", error: IDLE_SKIPPED, settledAt: new Date().toISOString() });
         continue;
       }
-      if (agent.status !== "idle") continue;
+      // A full conversation rests on its error, and only a compaction gets it off it.
+      if (agent.status !== "idle" && !(agent.status === "error" && (item.origin === "full" || conversationFull(agent.lastError)))) continue;
       // Its continuation or a /compact just went out this tick: the agent is busy now, whatever the snapshot says.
       if (sentTo.has(item.agentId)) continue;
       // A /compact delivered earlier has neither landed nor been settled as cancelled: it may still be running, and a
@@ -187,12 +285,23 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
           continue;
         }
       }
+      if (item.origin === "full" && io.readPlan !== undefined) {
+        // Someone else compacted it, or it answered after all: whoever did that also has its messages.
+        const readPlan = io.readPlan;
+        const read = await reading(item, async () => {
+          const plan = await readPlan(client, item.agentId);
+          await (plan.full ? writePlan(item, plan) : settleFreed(item, plan));
+          return plan.full;
+        });
+        if (read === null || !read.value) continue;
+      }
       // Claim before sending, so a crash cannot produce a second /compact.
       const claimed = await queue.update(item.id, { state: "sending", preTokens: agent.usedTokens });
       // Before the send: one that throws may still have arrived.
       sentTo.add(item.agentId);
       try {
         const queued = { compactId: randomUUID(), continuationId: randomUUID() };
+        const leftAt = Date.now(); // Before the send: what it did may be in the timeline by the time Paseo answers.
         const waits = await io.sendToAgent(client, item.agentId, compactionInstructions(claimed ?? item), { messageId: queued.compactId }) === true;
         const deliveredAt = new Date().toISOString();
         const sent = await queue.update(item.id, { state: "sent", settledAt: deliveredAt });
@@ -200,12 +309,18 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
           requestId: item.id,
           deliveredAt,
           preTokens: agent.usedTokens,
-          until: Date.now() + GRADE_WINDOW_MS,
+          until: Date.now() + (item.origin === "full" ? FULL_WATCH_MS : GRADE_WINDOW_MS),
+          ...(item.origin === "full" ? { full: leftAt } : {}),
           ...(waits ? { queued } : {}),
         });
         console.log(`[smart-session] compacted ${item.agentId.slice(0, 8)} (${item.reason})`);
-        if (queues || waits) await queueContinuation(io, client, sent ?? item, queued.continuationId);
+        // Behind a full conversation's /compact nothing is queued: if that fails, it would only be refused too.
+        if (item.origin !== "full" && (queues || waits)) await queueContinuation(io, client, sent ?? item, queued.continuationId);
       } catch (error) {
+        if (item.origin === "full") {
+          await failFull(item, error instanceof Error ? error.message : String(error));
+          continue;
+        }
         await queue.update(item.id, {
           state: "failed",
           error: error instanceof Error ? error.message : String(error),
@@ -214,6 +329,16 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       }
     }
   });
+}
+
+/** A compacted full conversation that has yet to hear what it refused. */
+const resendDue = owesResend;
+
+/** A full conversation's `/compact` that ran out without compacting: failed, and the person is told. */
+async function failUnlanded(requestId: string, why = "its /compact ended without compacting"): Promise<void> {
+  const item = (await queue.list()).find((candidate) => candidate.id === requestId);
+  if (item === undefined || item.confirmedAt !== null || item.cancelledAt !== null) return;
+  await failFull(item, why);
 }
 
 /**
@@ -286,7 +411,9 @@ async function continueOwed<C>(io: TickIo<C>, client: C, agents: Map<string, Age
     }
 
     const agent = agents.get(item.agentId);
-    if (agent === undefined || agent.status !== "idle" || sentTo.has(item.agentId) || sendFailed.has(item.id)) continue;
+    // Codex compacts outside any turn, so its session still rests on the failed one's error.
+    const rests = agent?.status === "idle" || (item.origin === "full" && agent?.status === "error");
+    if (agent === undefined || !rests || sentTo.has(item.agentId) || sendFailed.has(item.id)) continue;
     const continuation = continuationInstructions(item);
     if (continuation === null || !claimContinuation(item.id, "governor")) continue;
 
@@ -370,6 +497,7 @@ async function settleIfCancelled(requestId: string, events: readonly CompactionE
   if (cancel === null) return false;
   const settled = await queue.settleCancelled(requestId, cancel);
   if (settled !== null) {
+    if (item.origin === "full") dropStash(requestId); // The retry reads its messages afresh.
     const who = item.agentId.slice(0, 8);
     console.log(settled.retry !== null
       ? `[smart-session] ${who}'s /compact was cancelled (${cancel.cause}); retry ${settled.retry.attempt} queued`
@@ -395,4 +523,6 @@ export function resetTick(): void {
   grading.clear();
   takenBack.clear();
   sendFailed.clear();
+  unread.clear();
+  lookedAt.clear();
 }

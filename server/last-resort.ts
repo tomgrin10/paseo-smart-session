@@ -82,7 +82,7 @@ export async function queueLastResort(agents: readonly AgentRow[], now = Date.no
   const held = await heldAgents();
   const queued: CompactionRequest[] = [];
   for (const agent of candidates) {
-    const line = lastResortLine(settings.thresholds, agent.maxTokens ?? 0);
+    const line = lastResortLine(settings.thresholds, agent.maxTokens ?? 0, settings.hardLimitPct);
     const skip = lastResortSkip(agent, { managed: true, held: held === "all" || held.has(agent.id), requests, line }, now);
     if (skip !== null) continue;
     const pct = Math.round(((agent.usedTokens as number) / (agent.maxTokens as number)) * 100);

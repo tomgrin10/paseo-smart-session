@@ -157,10 +157,20 @@ export function normalizeThresholds(raw: Partial<Thresholds> | undefined): Thres
  * above the mid-turn line, where the agent was already asked, and below Claude Code's own block at the window less
  * 3,000 tokens (`RESEARCH.md` §3.8). A large window keeps more room: its cost is the prefix, not the ceiling.
  */
-export function lastResortLine(thresholds: Thresholds, maxTokens: number): number {
+export function lastResortLine(thresholds: Thresholds, maxTokens: number, hardLimit = DEFAULT_HARD_LIMIT): number {
   const profile = profileFor(maxTokens, thresholds);
   const gap = maxTokens >= thresholds.largeWindowFrom ? LAST_RESORT_GAP.large : LAST_RESORT_GAP.small;
-  return Math.min(97, Math.max(profile.now + 1, Math.min(95, profile.now + gap)));
+  return Math.min(hardLimit, 97, Math.max(profile.now + 1, Math.min(95, profile.now + gap)));
+}
+
+/**
+ * The hard limit, in percent of any window: nothing raises the last-resort line above it, and past it an agent still
+ * in a turn is told to end it (`hooks/context-threshold.mjs`), so the compaction can go out before it is full.
+ */
+export const DEFAULT_HARD_LIMIT = 90;
+export const HARD_LIMIT_CHOICES = [75, 80, 85, 90, 95] as const;
+export function normalizeHardLimit(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(95, Math.max(50, value))) : DEFAULT_HARD_LIMIT;
 }
 
 /** Points above the mid-turn line: 90% becomes 93% on a small window, 40% becomes 55% on a large one. */

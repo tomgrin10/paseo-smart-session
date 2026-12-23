@@ -28,7 +28,7 @@ export interface DaemonClient {
   close(): Promise<void>;
   fetchAgents(): Promise<unknown>;
   listProviderUsage(): Promise<unknown>;
-  sendMessage(agentId: string, text: string, options?: { messageId?: string; activeTurnBehavior?: TurnBehavior }): Promise<unknown>;
+  sendMessage(agentId: string, text: string, options?: { messageId?: string; activeTurnBehavior?: TurnBehavior; /** Another agent this message is from: Paseo adds its sender line. */ sourceAgentId?: string; sourceAgentServerId?: string }): Promise<unknown>;
   /** Takes a queued message back unless it is already starting (Paseo 0.18.2+). */
   withdrawAgentQueueItem?(agentId: string, messageId: string): Promise<{ withdrawn: boolean }>;
   /** The daemon's hello; its `version` says whether a steered message waits out a compaction (`queuesContinuation`). */
@@ -314,12 +314,59 @@ export interface AgentRow {
   readonly labels?: Readonly<Record<string, string>>;
   readonly lastUserMessageAt?: string | null;
   readonly archivedAt?: string | null;
+  /** The last turn's error while the status is `error`. */
+  readonly lastError?: string | null;
   /** When the agent was created (ISO); absent from older fakes. */
   readonly createdAt?: string | null;
   /** Paseo's `backgroundWork.count` (shells and monitors left running); null from a daemon that predates it. */
   readonly backgroundCount?: number | null;
   /** The daemon's last update to the agent. */
   readonly updatedAt?: string | null;
+}
+
+/** An agent snapshot as the daemon sends it; only what is read here. */
+interface AgentSnapshot {
+  id?: string;
+  title?: string | null;
+  provider?: string;
+  model?: string | null;
+  status?: string;
+  cwd?: string | null;
+  workspaceId?: string | null;
+  labels?: Record<string, string>;
+  lastUserMessageAt?: string | null;
+  archivedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  lastError?: string | null;
+  backgroundWork?: { count?: number };
+  lastUsage?: {
+    contextWindowUsedTokens?: number;
+    contextWindowMaxTokens?: number;
+    totalCostUsd?: number;
+  };
+}
+
+function toRow(agent: AgentSnapshot & { id: string }): AgentRow {
+  return {
+  id: agent.id,
+  title: agent.title ?? null,
+  provider: agent.provider ?? "unknown",
+  model: agent.model ?? null,
+  status: (agent.status ?? "closed") as AgentState,
+  cwd: agent.cwd ?? null,
+  workspaceId: agent.workspaceId ?? null,
+  usedTokens: agent.lastUsage?.contextWindowUsedTokens ?? null,
+  maxTokens: agent.lastUsage?.contextWindowMaxTokens ?? null,
+  costUsd: agent.lastUsage?.totalCostUsd ?? null,
+  labels: agent.labels ?? {},
+  lastUserMessageAt: agent.lastUserMessageAt ?? null,
+  archivedAt: agent.archivedAt ?? null,
+  createdAt: agent.createdAt ?? null,
+  backgroundCount: typeof agent.backgroundWork?.count === "number" ? agent.backgroundWork.count : null,
+  updatedAt: agent.updatedAt ?? null,
+  lastError: agent.lastError ?? null,
+};
 }
 
 /**
@@ -329,55 +376,14 @@ export interface AgentRow {
  * list-item shape, which carries no usage at all.
  */
 export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
-  const payload = (await client.fetchAgents()) as {
-    entries?: readonly {
-      agent?: {
-        id?: string;
-        title?: string | null;
-        provider?: string;
-        model?: string | null;
-        status?: string;
-        cwd?: string | null;
-        workspaceId?: string | null;
-        labels?: Record<string, string>;
-        lastUserMessageAt?: string | null;
-        archivedAt?: string | null;
-        createdAt?: string | null;
-        updatedAt?: string | null;
-        backgroundWork?: { count?: number };
-        lastUsage?: {
-          contextWindowUsedTokens?: number;
-          contextWindowMaxTokens?: number;
-          totalCostUsd?: number;
-        };
-      };
-    }[];
-  };
+  const payload = (await client.fetchAgents()) as { entries?: readonly { agent?: AgentSnapshot }[] };
+  return (payload.entries ?? []).flatMap(({ agent }) => (agent?.id === undefined ? [] : [toRow({ ...agent, id: agent.id })]));
+}
 
-  const rows: AgentRow[] = [];
-  for (const entry of payload.entries ?? []) {
-    const agent = entry.agent;
-    if (agent?.id === undefined) continue;
-    rows.push({
-      id: agent.id,
-      title: agent.title ?? null,
-      provider: agent.provider ?? "unknown",
-      model: agent.model ?? null,
-      status: (agent.status ?? "closed") as AgentState,
-      cwd: agent.cwd ?? null,
-      workspaceId: agent.workspaceId ?? null,
-      usedTokens: agent.lastUsage?.contextWindowUsedTokens ?? null,
-      maxTokens: agent.lastUsage?.contextWindowMaxTokens ?? null,
-      costUsd: agent.lastUsage?.totalCostUsd ?? null,
-      labels: agent.labels ?? {},
-      lastUserMessageAt: agent.lastUserMessageAt ?? null,
-      archivedAt: agent.archivedAt ?? null,
-      createdAt: agent.createdAt ?? null,
-      backgroundCount: typeof agent.backgroundWork?.count === "number" ? agent.backgroundWork.count : null,
-      updatedAt: agent.updatedAt ?? null,
-    });
-  }
-  return rows;
+/** One agent's row, or null when the daemon has none by that id. */
+export async function readAgent(client: DaemonClient, agentId: string): Promise<AgentRow | null> {
+  const agent = ((await client.fetchAgent?.(agentId)) as { agent?: AgentSnapshot | null } | null | undefined)?.agent;
+  return agent?.id === undefined ? null : toRow({ ...agent, id: agent.id });
 }
 
 /**

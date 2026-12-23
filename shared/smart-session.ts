@@ -196,6 +196,8 @@ export const SettingsSchema = z.object({
   /** The master switch: with this off, Smart Compact does nothing at all. */
   enabled: z.boolean(),
   thresholds: ThresholdsSchema,
+  /** Past this share of any window a session is compacted when its turn ends, whether or not it agreed. */
+  hardLimitPct: z.number(),
   freshStateMinutes: z.number(),
   /** Whether every agent's composer carries the smart-compact pill. */
   showPill: z.boolean(),
@@ -410,6 +412,18 @@ export const publishAsRuns = defineRpc({
 });
 
 // ---------------------------------------------------------------------------------------------- moving old history aside
+
+/** The chat row that says what became of a compaction, when a person has to know (`never-stuck-full`). */
+export const COMPACTION_NOTICE_KIND = "compaction-notice";
+
+export const CompactionNoticeSchema = z.object({ text: z.string(), at: z.string() });
+
+/** Called by the plugin itself, once: only a handler receives the API that appends that row. */
+export const compactionNoticeRuntime = defineRpc({
+  name: "smart-session.compaction_notice.runtime",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean() }),
+});
 
 /** The chat row a shed leaves: "Older history moved to <folder>". */
 export const HISTORY_SHED_KIND = "history-shed";

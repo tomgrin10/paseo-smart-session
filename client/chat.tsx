@@ -4,6 +4,7 @@ import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plu
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 
 import { PROMPT_CARD_KIND, PromptCardSchema, TOOL_ROW_KIND, ToolRowSchema, fileName, promptCard, chatToolRow, type McpTool, type PromptCard, type ToolRow } from "../shared/chat";
+import { COMPACTION_NOTICE_KIND, CompactionNoticeSchema } from "../shared/smart-session";
 import { raised } from "./theme";
 
 const ICONS: Record<ToolRow["tool"], string> = {
@@ -105,6 +106,15 @@ function PromptCardView({ item, theme, layout }: PluginTimelineItemProps<PromptC
   </View>;
 }
 
+/** What became of a compaction, when a person has to know: it never went out, or the conversation is full for good. */
+function CompactionNoticeView({ item, theme }: PluginTimelineItemProps<{ text: string; at: string }>) {
+  const c = theme.colors;
+  return <View style={{ flexDirection: "row", gap: 8, paddingVertical: 6 }}>
+    <View style={{ paddingTop: 3 }}><Icon name="TriangleAlert" size={14} color={c.statusWarning} /></View>
+    <Text selectable style={{ flex: 1, color: c.foreground, fontSize: 13, lineHeight: 19 }}>{item.data.text}</Text>
+  </View>;
+}
+
 export function contributeChat(client: PluginClientContext) {
   const removers = [
     // Bookkeeping stays Paseo's own grouped tool call (a plugin item always seals Paseo's group). See TOOL_PRESENTATION.
@@ -126,6 +136,7 @@ export function contributeChat(client: PluginClientContext) {
       },
     }),
     client.addTimelineRenderer({ kind: TOOL_ROW_KIND, version: 1, schema: ToolRowSchema, Component: ToolRowView }),
+    client.addTimelineRenderer({ kind: COMPACTION_NOTICE_KIND, version: 1, schema: CompactionNoticeSchema, Component: CompactionNoticeView }),
     client.addTimelineRenderer({ kind: PROMPT_CARD_KIND, version: 1, schema: PromptCardSchema, Component: PromptCardView }),
   ];
   return () => { for (const remove of removers) if (typeof remove === "function") void remove(); };

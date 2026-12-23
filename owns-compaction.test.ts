@@ -20,7 +20,7 @@ import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/pl
 import type { AgentRow } from "./server/daemon.ts";
 import type { CompactionRequest } from "./shared/governor.ts";
 import { GONE, LAST_RESORT_COOLDOWN_MS, LOST_CAP_MS, compactionLine, retryVerdict } from "./shared/governor.ts";
-import { DEFAULT_THRESHOLDS, lastResortLine } from "./shared/thresholds.ts";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, lastResortLine } from "./shared/thresholds.ts";
 
 const AGENT = "agent-owned";
 
@@ -149,10 +149,13 @@ test("a recovered row is not sent again when its compaction landed after all", a
 const small = lastResortLine(DEFAULT_THRESHOLDS, 200_000);
 const over = Math.ceil((small / 100) * 200_000) + 1_000;
 
-test("the last-resort line sits above the mid-turn line and below Claude Code's own block", () => {
-  assert.ok(small > DEFAULT_THRESHOLDS.small.now && small < 98, `small ${small}`);
+test("the last-resort line sits below Claude Code's own block, and never above the hard limit (never-stuck-full)", () => {
+  assert.equal(small, DEFAULT_HARD_LIMIT, "a small window's line would be 93%: the hard limit caps it");
   const large = lastResortLine(DEFAULT_THRESHOLDS, 1_000_000);
   assert.ok(large > DEFAULT_THRESHOLDS.large.now && large < 98, `large ${large}`);
+  assert.equal(lastResortLine(DEFAULT_THRESHOLDS, 1_000_000, 50), 50, "a person's own hard limit caps any window's");
+  const high = { ...DEFAULT_THRESHOLDS, large: { ...DEFAULT_THRESHOLDS.large, compact: 92, now: 96 } };
+  assert.equal(lastResortLine(high, 1_000_000), DEFAULT_HARD_LIMIT, "lines set above it don't raise it");
 });
 
 test("past the last-resort line Smart Session compacts a managed session itself, deferral or not, with its state file", async () => {
