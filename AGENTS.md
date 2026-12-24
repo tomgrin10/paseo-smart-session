@@ -767,11 +767,17 @@
   `moveAskDue` paces the next ask: a turn ZeroSub waited for, on the next pass once it isn't running (10 s apart at
   least); background work each minute, during a `move` plan too (so "unless its job ends first" stays true); `pending`
   and `in_progress` after 2 min (ZeroSub's state shows the landing, `movedSince`); `switch_guard` after 5 min; a final
-  refusal to the same account after 10 min; another target at once. An idle hold is let go only when ZeroSub says it
+  refusal to the same account after 10 min; another target at once, unless a move is being applied. An idle hold is let go only when ZeroSub says it
   moves (`moved`, `already`, `pending`). An older ZeroSub (no `retryable`: pace.15's `waiting` queued the move, and a
   repeat ask is the same move, with no second pin, switch-guard count or row) keeps today's cadence. Root cause
   (2026-11-25): ZeroSub's reviewed contract stopped queueing, so a held session the guard thought "moves when the
   turn ends" would have stayed put. Tests: "move-contract" in `guard-zerosub-limits.test.ts`.
+- **Invariant (`one-move-per-hold`): one hold moves a session once.** A hold that can end where the session is now
+  (`ready`: ZeroSub moved it, or its own account has room) is never asked about again, and after `moved`, `pending` or
+  `in_progress` no other target is asked for `IN_FLIGHT_MS`: ZeroSub's state may still name the old account. Resume now
+  and Move now leave a moved session where it is. Root cause (2026-12-24): the pass after a move asked before it looked
+  whether the hold was over; with three accounts one more always had room, so the session moved on 0.2 s later. Tests:
+  "one-move-per-hold" in `guard-zerosub-limits.test.ts`.
 - **Invariant (`idle-jobs-run`): Session Guard never freezes background work a session is waiting on.** Background jobs
   use no model quota; frozen ones block what they hold (harness slots, ports, locks) and keep the session from moving,
   because ZeroSub waits for a session's jobs before it reloads it. Root cause (2026-12-16): an account's weekly window

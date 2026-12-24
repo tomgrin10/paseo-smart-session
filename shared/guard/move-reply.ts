@@ -90,12 +90,17 @@ export interface MoveAsk { at: number; target: string; answer: MoveAnswer | null
  * ZeroSub waited for is asked about again once it ended (`TURN_ENDED_MS` apart at most), background
  * work each `ASK_AGAIN_MS`, a reload in flight after `IN_FLIGHT_MS`, the switch guard after
  * `SWITCH_GUARD_MS`, and a final refusal to the same account after `REFUSED_MS`. Another target is
- * always a new question. An older ZeroSub keeps today's cadence (`legacyEvery`).
+ * a new question, except while a move ZeroSub accepted is being applied (`one-move-per-hold`): its state
+ * may still name the old account then, or none, and asking for another account moves the agent twice. An older ZeroSub keeps today's cadence (`legacyEvery`).
  */
 export function moveAskDue(last: MoveAsk | undefined, input: { now: number; target: string; turnRunning: boolean; legacyEvery: number }): boolean {
-  if (!last || last.target !== input.target) return true;
+  if (!last) return true;
   const since = input.now - last.at;
   const a = last.answer;
+  if (last.target !== input.target) {
+    const applying = a?.outcome === "moved" || a?.outcome === "pending" || a?.reason === "in_progress";
+    return !applying || since >= IN_FLIGHT_MS;
+  }
   if (!a || !a.reasons) return since >= input.legacyEvery;
   if (a.outcome === "pending" || a.reason === "in_progress") return since >= IN_FLIGHT_MS;
   if (!a.retryable && (a.outcome === "refused" || a.outcome === "waiting")) return since >= REFUSED_MS;

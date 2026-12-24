@@ -457,7 +457,8 @@ export class Engine {
         // Prefer an account with room: stop the session in the foreground so ZeroSub can move it
         // there, and continue it there (`flush`). Running it here would run it on the full account.
         const accounts = this.accounts;
-        if (accounts && zerosubCanMove(pause.provider) && !pause.wasQuotaFailure && accounts.failsOver(agentId, pause.provider)) {
+        if (accounts && zerosubCanMove(pause.provider) && !pause.wasQuotaFailure && accounts.failsOver(agentId, pause.provider) &&
+          !accounts.movedSince(agentId, pause.provider, timestamp(pause.pausedAt)!)) { // Already moved: it continues there.
           if (pause.suspension) { await this.processes!.resume(pause.suspension); delete pause.suspension; }
           if (latest.status === "running") {
             try { await client.cancelAgent(agentId); }
@@ -539,6 +540,9 @@ export class Engine {
       const accounts = this.accounts;
       if (!accounts || !zerosubCanMove(pause.provider) || !accounts.failsOver(agentId, pause.provider)) {
         return { outcome: "held", detail: `Not moved: no other account has room for it now. ${holdLine}` };
+      }
+      if (accounts.movedSince(agentId, pause.provider, timestamp(pause.pausedAt)!)) {
+        return { outcome: "already", detail: "It already runs on an account with room; it continues there." };
       }
       if (this.zerosubStopsWork === false) {
         return { outcome: "held", detail: `Not moved: the installed ZeroSub can't stop background work to move a session. Update ZeroSub, or wait for the work to end. ${holdLine}` };
@@ -901,7 +905,10 @@ export class Engine {
             // ZeroSub carried this Codex task on in another tab; continuing here too would run it twice.
             await this.cancel(pause, "ZeroSub continued this task on another account, so Session Guard will not continue it here.", "continued-elsewhere"); changed = true; continue;
           }
-          if (!pause.wasQuotaFailure && !pause.stoppedByUser && zerosubMoves(pause.agentId, pause.provider)) {
+          // `one-move-per-hold`: a hold that can end where the session is now (ZeroSub just moved it, or its own
+          // account has room) ends below. Another account with room is then no reason to move it on.
+          const ends = ready(pause);
+          if (!ends && !pause.wasQuotaFailure && !pause.stoppedByUser && zerosubMoves(pause.agentId, pause.provider)) {
             // Another account has room now: let ZeroSub move the session instead of holding it.
             if (pause.idle) {
               const answer = await this.askMove(client, pause.agentId, pause.provider);
@@ -924,7 +931,7 @@ export class Engine {
             }
             if (!this.moving.has(pause.id)) this.moving.set(pause.id, this.now());
             if (this.noteMoveReply(pause, await this.askMove(client, pause.agentId, pause.provider), state, policy)) changed = true;
-          } else if (pause.jobsRun && pause.idle && !pause.suspension && !pause.wasQuotaFailure && !pause.stoppedByUser && room) {
+          } else if (!ends && pause.jobsRun && pause.idle && !pause.suspension && !pause.wasQuotaFailure && !pause.stoppedByUser && room) {
             // `idle-jobs-run`: its jobs run on, so it moves when they end. Ask again as `moveAskDue` paces it
             // (each minute while ZeroSub waits for background work); never with work stopped.
             const answer = await this.askMove(client, pause.agentId, pause.provider);
@@ -932,7 +939,7 @@ export class Engine {
               await this.cancel(pause, "ZeroSub is moving this session to an account with room, so it isn't held.", "moved"); changed = true; continue;
             }
           }
-          if (await this.moveHeld(client, state, policy, pause, agent, ready(pause))) changed = true;
+          if (await this.moveHeld(client, state, policy, pause, agent, ends)) changed = true;
         }
         if (pause.suspension) {
           if (!this.processes) throw new Error("Native worker protection is unavailable.");
