@@ -231,7 +231,7 @@ export function makeSettings(client: PluginClientContext) {
             initialValue={String(savedLines.small)} disabled={off} error={fieldProblem(small)} onChangeText={edit("small")} />
           <SettingsInput key={`smallNow-${inputKey}`} label="Smaller windows · mid-turn (%)" hint={`At ${smallNow ?? "—"}% (about ${smallNow === null ? "—" : formatCompactTokens((smallNow / 100) * 200_000)} tokens) it is asked straight away to finish its step and compact. Default ${DEFAULT_THRESHOLDS.small.now}.`}
             initialValue={String(savedLines.smallNow)} disabled={off} error={fieldProblem(smallNow) ?? smallPair} onChangeText={edit("smallNow")} />
-          <SettingsSelect label="Hard limit" hint={`Past ${settings.hardLimitPct}% of any window an agent is told to end its turn, and is compacted when it does, whether or not it agreed. A conversation that fills up anyway is compacted at once, and the messages it refused are sent again.`}
+          <SettingsSelect label="Hard limit" hint={`Past ${settings.hardLimitPct}% of any window an agent is told to end its turn, and is compacted when it does, whether or not it agreed. On a 200k window it is 86% at most, because Claude Code stops at 88%. A conversation that fills up anyway is compacted at once, and the messages it refused are sent again.`}
             value={String(settings.hardLimitPct)} options={[...new Set([...HARD_LIMIT_CHOICES, settings.hardLimitPct])].sort((a, b) => a - b).map((pct) => ({ label: pct === DEFAULT_HARD_LIMIT ? `${pct}% (default)` : `${pct}%`, value: String(pct) }))}
             disabled={off} onValueChange={(value) => void save({ hardLimitPct: Number(value) }, `Hard limit ${value}%`)} />
           {draft !== null ? <>
