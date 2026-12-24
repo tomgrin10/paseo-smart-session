@@ -190,3 +190,14 @@ export function lastResortReason(pct: number, usedTokens: number, line: number):
   return `Context reached ${pct}% (${usedTokens.toLocaleString("en-US")} tokens), past Smart Compact's last-resort line at ${line}%, with no compaction of the session's own. Smart Session compacts it in place of Claude Code's auto-compact.`;
 }
 export const LAST_RESORT_REASON = /^Context reached \d+% .*past Smart Compact's last-resort line/;
+
+/** Settings, Hard limit: what it does, and where a 200k window stops earlier than the chosen number. */
+export function hardLimitHint(hardLimit: number): string {
+  const small = hardLimitFor(200_000, hardLimit);
+  return `Past ${hardLimit}% a Claude agent is told to end its turn and is then compacted, even if it put that off.${small < hardLimit ? ` On a 200k window: ${small}% at most.` : ""}`;
+}
+/** Settings, a mid-turn line: says so when the hard limit is reached first, with a space in front; else nothing. */
+export function hardLimitFirst(line: number | null, maxTokens: 200_000 | 1_000_000, hardLimit: number): string {
+  const limit = hardLimitFor(maxTokens, hardLimit);
+  return line !== null && limit <= line ? ` On a ${maxTokens === 200_000 ? "200k" : "1M"} window the hard limit (${limit}%) comes first.` : "";
+}

@@ -1,1 +1,0 @@
-- A Haiku 5 agent's window is counted as 1M tokens from its first turn, not 200k, so it isn't asked to compact far too early.

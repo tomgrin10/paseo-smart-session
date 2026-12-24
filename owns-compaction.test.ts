@@ -20,7 +20,7 @@ import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/pl
 import type { AgentRow } from "./server/daemon.ts";
 import type { CompactionRequest } from "./shared/governor.ts";
 import { GONE, LAST_RESORT_COOLDOWN_MS, LOST_CAP_MS, compactionLine, retryVerdict } from "./shared/governor.ts";
-import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, lastResortLine } from "./shared/thresholds.ts";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, hardLimitFirst, hardLimitHint, lastResortLine } from "./shared/thresholds.ts";
 
 const AGENT = "agent-owned";
 
@@ -240,4 +240,14 @@ test("a managed Claude session launches with Claude Code's auto-compact off, and
   assert.equal(isManaged(AGENT), false);
   await writeSettings({ installHooks: true });
   assert.ok(existsSync(data));
+});
+
+test("Settings doesn't contradict itself: a mid-turn line the hard limit comes before says so", () => {
+  assert.equal(hardLimitFirst(90, 200_000, 90), " On a 200k window the hard limit (86%) comes first.");
+  assert.equal(hardLimitFirst(80, 200_000, 90), "", "a person's lower line still comes first");
+  assert.equal(hardLimitFirst(40, 1_000_000, 90), "");
+  assert.equal(hardLimitFirst(80, 1_000_000, 75), " On a 1M window the hard limit (75%) comes first.");
+  assert.equal(hardLimitFirst(null, 200_000, 90), "", "nothing valid typed yet");
+  assert.match(hardLimitHint(90), /^Past 90% a Claude agent .*On a 200k window: 86% at most\.$/);
+  assert.doesNotMatch(hardLimitHint(75), /200k/, "75% holds on every window");
 });

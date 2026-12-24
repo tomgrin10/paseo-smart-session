@@ -13,7 +13,7 @@ import { checkTiming, timingOf, type Timing } from "../shared/guard/timing";
 import { governorNotice } from "../shared/guard/presentation";
 import { getSettings, installStatus, publishAsRuns, setSettings, subscriptionsStatus } from "../shared/smart-session";
 import { extraUsageLine, showsMainChip, subscriptionState } from "../shared/subscriptions";
-import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, HARD_LIMIT_CHOICES, linesProblem, withCompactThreshold } from "../shared/thresholds";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, hardLimitFirst, hardLimitHint, HARD_LIMIT_CHOICES, linesProblem, withCompactThreshold } from "../shared/thresholds";
 import { IDLE_MIN_TOKEN_CHOICES } from "../shared/idle-compact";
 import { broadcastDisplay } from "./display";
 import { guardSnapshot, refreshGuard, subscribeGuard } from "./guard/status";
@@ -225,13 +225,13 @@ export function makeSettings(client: PluginClientContext) {
         <SettingsCard>
           <SettingsInput key={`large-${inputKey}`} label={`${from}+ windows · end of turn (%)`} hint={`At ${large ?? "—"}% (about ${large === null ? "—" : formatCompactTokens((large / 100) * 1_000_000)} tokens of a 1M window) a session is asked whether to compact when its turn ends. Default ${DEFAULT_THRESHOLDS.large.compact}.`}
             initialValue={String(savedLines.large)} disabled={off} error={fieldProblem(large)} onChangeText={edit("large")} />
-          <SettingsInput key={`largeNow-${inputKey}`} label={`${from}+ windows · mid-turn (%)`} hint={`At ${largeNow ?? "—"}% (about ${largeNow === null ? "—" : formatCompactTokens((largeNow / 100) * 1_000_000)} tokens) it is asked straight away to finish its step and compact. Default ${DEFAULT_THRESHOLDS.large.now}.`}
+          <SettingsInput key={`largeNow-${inputKey}`} label={`${from}+ windows · mid-turn (%)`} hint={`At ${largeNow ?? "—"}% (about ${largeNow === null ? "—" : formatCompactTokens((largeNow / 100) * 1_000_000)} tokens) it is asked straight away to finish its step and compact. Default ${DEFAULT_THRESHOLDS.large.now}.${hardLimitFirst(largeNow, 1_000_000, settings.hardLimitPct)}`}
             initialValue={String(savedLines.largeNow)} disabled={off} error={fieldProblem(largeNow) ?? largePair} onChangeText={edit("largeNow")} />
           <SettingsInput key={`small-${inputKey}`} label="Smaller windows · end of turn (%)" hint={`At ${small ?? "—"}% (about ${small === null ? "—" : formatCompactTokens((small / 100) * 200_000)} tokens of a 200k window) a session is asked when its turn ends. Default ${DEFAULT_THRESHOLDS.small.compact}.`}
             initialValue={String(savedLines.small)} disabled={off} error={fieldProblem(small)} onChangeText={edit("small")} />
-          <SettingsInput key={`smallNow-${inputKey}`} label="Smaller windows · mid-turn (%)" hint={`At ${smallNow ?? "—"}% (about ${smallNow === null ? "—" : formatCompactTokens((smallNow / 100) * 200_000)} tokens) it is asked straight away to finish its step and compact. Default ${DEFAULT_THRESHOLDS.small.now}.`}
+          <SettingsInput key={`smallNow-${inputKey}`} label="Smaller windows · mid-turn (%)" hint={`At ${smallNow ?? "—"}% (about ${smallNow === null ? "—" : formatCompactTokens((smallNow / 100) * 200_000)} tokens) it is asked straight away to finish its step and compact. Default ${DEFAULT_THRESHOLDS.small.now}.${hardLimitFirst(smallNow, 200_000, settings.hardLimitPct)}`}
             initialValue={String(savedLines.smallNow)} disabled={off} error={fieldProblem(smallNow) ?? smallPair} onChangeText={edit("smallNow")} />
-          <SettingsSelect label="Hard limit" hint={`Past ${settings.hardLimitPct}% of any window an agent is told to end its turn, and is compacted when it does, whether or not it agreed. On a 200k window it is 86% at most, because Claude Code stops at 88%. A conversation that fills up anyway is compacted at once, and the messages it refused are sent again.`}
+          <SettingsSelect label="Hard limit" hint={hardLimitHint(settings.hardLimitPct)}
             value={String(settings.hardLimitPct)} options={[...new Set([...HARD_LIMIT_CHOICES, settings.hardLimitPct])].sort((a, b) => a - b).map((pct) => ({ label: pct === DEFAULT_HARD_LIMIT ? `${pct}% (default)` : `${pct}%`, value: String(pct) }))}
             disabled={off} onValueChange={(value) => void save({ hardLimitPct: Number(value) }, `Hard limit ${value}%`)} />
           {draft !== null ? <>

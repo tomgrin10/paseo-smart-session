@@ -1,1 +1,0 @@
-- When a full conversation could not be compacted, the messages it refused in the meantime are sent again too, once a later `/compact` works.

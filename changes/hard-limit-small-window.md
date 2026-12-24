@@ -1,1 +1,0 @@
-- On a 200k window the hard limit acts at 86% at the latest. Claude Code refuses messages there from about 88%, so the default 90% never took effect.
