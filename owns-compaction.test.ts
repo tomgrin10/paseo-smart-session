@@ -248,6 +248,6 @@ test("Settings doesn't contradict itself: a mid-turn line the hard limit comes b
   assert.equal(hardLimitFirst(40, 1_000_000, 90), "");
   assert.equal(hardLimitFirst(80, 1_000_000, 75), " On a 1M window the hard limit (75%) comes first.");
   assert.equal(hardLimitFirst(null, 200_000, 90), "", "nothing valid typed yet");
-  assert.match(hardLimitHint(90), /^Past 90% .*On a 200k window: 86% at most\.$/);
+  assert.match(hardLimitHint(90), /^Past 90% a Claude agent .*On a 200k window: 86% at most\.$/);
   assert.doesNotMatch(hardLimitHint(75), /200k/, "75% holds on every window");
 });
