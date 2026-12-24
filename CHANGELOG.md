@@ -2,6 +2,14 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.10.6 (2026-12-24)
+
+Agents in every workspace get compacted, and Smart Session no longer cuts off a turn that is just starting.
+
+- Agents in a workspace without a project are compacted and paused like any other. On Paseo 0.22 and newer they were missed: a compaction one asked for never came.
+- A `/compact`, a continuation or a bug report no longer cuts off a turn that is just starting, so the message that started it isn't lost. Needs Paseo 0.18.2 or newer.
+- After Paseo restarts, an agent that was waiting on a background job is told which jobs died and carries on. Needs **Pause at the limit** on.
+
 ## 3.10.5 (2026-12-23)
 
 The sidebar stays quick with many workspaces.
