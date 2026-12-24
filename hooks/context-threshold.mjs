@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 
 import { askable, compose } from "./ask.mjs";
 import { recordNowAsk, shouldAskNow } from "./asks.mjs";
-import { BANDS, DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, detachedOnce, isManaged, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
+import { BANDS, hardLimitFor, DEFAULT_THRESHOLDS, detachedOnce, isManaged, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
 import { BRIDGE } from "./ask.mjs";
 import { clearPending, pluginDir, readPending, statePath } from "./pointer.mjs";
 
@@ -146,7 +146,7 @@ async function main() {
   // Past the hard limit there is nothing to ask: Smart Session compacts it when this turn ends, and only the end of the
   // turn is missing. Said again at each further percent, whatever the agent deferred or was told before.
   const settings = readSettings();
-  if (settings.enabled && isManaged() && now.pct >= (settings.hardLimitPct ?? DEFAULT_HARD_LIMIT)) {
+  if (settings.enabled && isManaged() && now.pct >= hardLimitFor(now.max, settings.hardLimitPct)) {
     if (now.pct > (latch.hardAt ?? 0)) {
       latch.hardAt = now.pct;
       writeLatch(latchPath, latch);

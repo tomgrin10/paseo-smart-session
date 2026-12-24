@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { MOVED_LEAD } from "./guard/hold.ts";
+import { FULL_REASON } from "./full.ts";
 import { QUEUED_PREFIX } from "./governor.ts";
+import { IDLE_REASON_PREFIX } from "./idle-compact.ts";
+import { LAST_RESORT_REASON } from "./thresholds.ts";
 
 /**
  * Smart Session's agent tools and plugin-sent messages as they appear in a chat,
@@ -25,12 +28,14 @@ export type ToolRow = z.infer<typeof ToolRowSchema>;
 
 export const PromptCardSchema = z.object({
   kind: z.enum(["compact", "continue", "guard-continue", "guard-moved", "guard-resume"]),
-  /** compact: the reason the agent gave. */
+  /** compact: the reason given for it. */
   reason: z.string(),
   /** compact / continue: the state file it re-reads, when named. */
   statePath: z.string(),
   /** compact: n when this is the governor's nth retry of a /compact a message cancelled (`retryLine`). */
   retry: z.number().optional(),
+  /** compact: Smart Session started it itself (a full conversation, the last resort, an expiring cache), not the agent. */
+  automatic: z.boolean().optional(),
   text: z.string(),
 });
 export type PromptCard = z.infer<typeof PromptCardSchema>;
@@ -215,7 +220,8 @@ export function promptCard(text: string): PromptCard | null {
     const reason = /Reason for compacting now: ([\s\S]*?)(?: Authoritative state lives at | Retry \d+: the previous \/compact |$)/.exec(body)?.[1]?.trim() ?? "";
     const statePath = /Authoritative state lives at (.+?)\. Re-read that file/.exec(body)?.[1]?.trim() ?? "";
     const retry = Number(/ Retry (\d+): the previous \/compact was cancelled/.exec(body)?.[1] ?? 0);
-    return retry > 0 ? { kind: "compact", reason, statePath, retry, text: body } : { kind: "compact", reason, statePath, text: body };
+    const automatic = reason === FULL_REASON || reason.startsWith(IDLE_REASON_PREFIX) || LAST_RESORT_REASON.test(reason);
+    return { kind: "compact", reason, statePath, ...(automatic ? { automatic } : {}), ...(retry > 0 ? { retry } : {}), text: body };
   }
   if (body.startsWith(CONTINUE_PREFIX)) {
     const statePath = /^That compaction was the one you asked for\. Re-read (.+?) and continue from/.exec(body)?.[1]?.trim() ?? "";

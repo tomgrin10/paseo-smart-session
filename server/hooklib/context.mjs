@@ -59,6 +59,10 @@ export const DEFAULT_SETTINGS = {
 /** The plugin's settings are the single source of truth when they exist. */
 /** Mirrors `DEFAULT_HARD_LIMIT` in shared/thresholds.ts (tested). */
 export const DEFAULT_HARD_LIMIT = 90;
+/** Mirrors `hardLimitFor` in shared/thresholds.ts (tested): Claude Code refuses a request 23,000 tokens before the window's end. */
+export function hardLimitFor(maxTokens, hardLimit = DEFAULT_HARD_LIMIT) {
+  return maxTokens > 46_000 ? Math.min(hardLimit, Math.floor(((maxTokens - 23_000) / maxTokens) * 100) - 2) : hardLimit;
+}
 
 /** Whether Smart Session compacts this session itself (`server/last-resort.ts` writes the marker at session open). */
 export function isManaged(agentId = process.env.PASEO_AGENT_ID) {
@@ -198,9 +202,9 @@ export function readContextTokens(transcriptPath) {
  *
  * The transcript records the resolved model id (`claude-opus-5`), never the config
  * alias (`opus[1m]`), so the suffix is not a signal. Every current Opus, Sonnet and
- * Fable model has a 1M window; Haiku and the older generations do not.
+ * Fable model has a 1M window, and Haiku from 5 on; the older generations do not.
  */
-const SMALL_WINDOW = /haiku|-3-|sonnet-3|opus-3|sonnet-4-5|opus-4-5|sonnet-4-20|opus-4-20/;
+const SMALL_WINDOW = /haiku-4|-3-|sonnet-3|opus-3|sonnet-4-5|opus-4-5|sonnet-4-20|opus-4-20/;
 
 /**
  * The window size Paseo reported for this agent, from the recorder's own log.

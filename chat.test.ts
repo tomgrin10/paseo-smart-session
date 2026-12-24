@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compactionInstructions, resumeInstructions } from "./shared/governor.ts";
+import { FULL_REASON } from "./shared/full.ts";
+import { idleReason } from "./shared/idle-compact.ts";
+import { lastResortReason } from "./shared/thresholds.ts";
 import { PolicySchema } from "./shared/guard/policy.ts";
 import { chatToolRow, promptCard, smartSessionTool, toolRow } from "./shared/chat.ts";
 
@@ -81,4 +84,13 @@ test("the messages Smart Session sends become cards; a person's own /compact doe
   assert.equal(promptCard(PolicySchema.parse({}).continuation)?.kind, "guard-continue", "Session Guard's default continuation");
   assert.equal(promptCard("/compact keep the API notes"), null);
   assert.equal(promptCard("Please continue."), null);
+});
+
+test("a compaction Smart Session started itself doesn't read as one the agent asked for", () => {
+  for (const reason of [FULL_REASON, lastResortReason(94, 188_000, 86), idleReason({ lifetimeMs: 3_600_000, idleMs: 3_300_000, tokens: 210_000 })]) {
+    const card = promptCard(compactionInstructions({ reason, statePath: "/s/a1.md" }));
+    assert.equal(card?.automatic, true, reason);
+    assert.equal(card?.reason, reason);
+  }
+  assert.equal(promptCard(compactionInstructions({ reason: "Context reached 60% and the tests pass.", statePath: null }))?.automatic, undefined, "the agent's own words");
 });

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 
 import type { AgentRow, DaemonClient } from "./server/daemon.ts";
-import { compactOutcome, conversationFull, DROPPED_NOTICE, FULL_LIMIT, handlesProvider, planFull, resentText, type TimelineEntry } from "./shared/full.ts";
+import { compactOutcome, conversationFull, DROPPED_NOTICE, FULL_LIMIT, fullFailure, handlesProvider, planFull, resentText, type TimelineEntry } from "./shared/full.ts";
 import { LOST_CAP_MS, type CompactionRequest } from "./shared/governor.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "full-"));
@@ -611,4 +611,9 @@ test("what became of a /compact", () => {
   assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "compaction", status: "loading" } }, { timestamp: at, item: { type: "assistant_message", text: "Compaction failed · conversation could not be reduced below the context limit" } }], since), { failed: "Compaction failed · conversation could not be reduced below the context limit" }, "Claude's words");
   assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "compaction", status: "completed" } }, { timestamp: at, item: { type: "assistant_message", text: "Compaction failed · conversation could not be reduced below the context limit" } }], since), { at }, "an earlier attempt's words, said once more behind one that worked");
   assert.deepEqual(compactOutcome([{ timestamp: at, item: { type: "assistant_message", text: "Failed to compact context: stream closed" } }], since), { failed: "Failed to compact context: stream closed" });
+});
+
+test("the notice doesn't say twice that the compaction failed", () => {
+  assert.match(fullFailure("Compaction failed · conversation could not be reduced below the context limit"), /could not be compacted \(conversation could not be reduced below the context limit\), so/);
+  assert.match(fullFailure("Compaction failed."), /could not be compacted \(Compaction failed\), so/, "nothing else to say");
 });

@@ -351,7 +351,8 @@ Read from the binary (`strings` on `~/.local/share/claude/versions/2.1.337`), th
 - `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` only lowers the threshold (the schema's words: "effective_window minus the summary
   buffer, lowered further by CLAUDE_AUTOCOMPACT_PCT_OVERRIDE when set"); it cannot move it up or turn it off.
   `CLAUDE_CODE_AUTO_COMPACT_WINDOW` sets the window, clamped to the model's.
-- The hard wall stays with auto-compact off: a request at or above the window less 3,000 tokens is `blocked`, and the
+- The hard wall stays with auto-compact off: a request at or above the usable window (the window less 20,000 kept for
+  the reply) less 3,000 tokens is `blocked` (seen 2026-12-24 on 2.1.354: a 200k model stopped at 178,005 tokens), and the
   turn ends with an error instead of a compaction. The session is then idle, which is when Smart Session delivers.
 - The env on the launched process is honoured: with `DISABLE_AUTO_COMPACT=1` the debug log has no `autocompact:` line
   at all (Claude Code logs one each time it weighs an automatic compaction); without it, with a 3% override, it logs

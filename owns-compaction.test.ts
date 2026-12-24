@@ -150,7 +150,9 @@ const small = lastResortLine(DEFAULT_THRESHOLDS, 200_000);
 const over = Math.ceil((small / 100) * 200_000) + 1_000;
 
 test("the last-resort line sits below Claude Code's own block, and never above the hard limit (never-stuck-full)", () => {
-  assert.equal(small, DEFAULT_HARD_LIMIT, "a small window's line would be 93%: the hard limit caps it");
+  // Root cause (2026-12-24): Claude Code refuses a 200k conversation at 177,000 tokens, so a line at 90% was never reached.
+  assert.ok((small / 100) * 200_000 < 177_000, `small ${small}`);
+  assert.ok(small > DEFAULT_THRESHOLDS.small.compact, "the agent is asked first");
   const large = lastResortLine(DEFAULT_THRESHOLDS, 1_000_000);
   assert.ok(large > DEFAULT_THRESHOLDS.large.now && large < 98, `large ${large}`);
   assert.equal(lastResortLine(DEFAULT_THRESHOLDS, 1_000_000, 50), 50, "a person's own hard limit caps any window's");

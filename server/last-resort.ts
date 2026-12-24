@@ -22,7 +22,7 @@ import { join } from "node:path";
 import type { AgentRow } from "./daemon.ts";
 import { LAST_RESORT_COOLDOWN_MS, type CompactionRequest } from "../shared/governor.ts";
 import { HELPER_LABEL } from "../shared/publish-as.ts";
-import { lastResortLine } from "../shared/thresholds.ts";
+import { lastResortLine, lastResortReason } from "../shared/thresholds.ts";
 import { queue } from "./compaction-queue.ts";
 import { heldAgents } from "./idle-compact.ts";
 import { readSettings, statePathFor } from "./settings.ts";
@@ -88,7 +88,7 @@ export async function queueLastResort(agents: readonly AgentRow[], now = Date.no
     const pct = Math.round(((agent.usedTokens as number) / (agent.maxTokens as number)) * 100);
     const { request } = await queue.add({
       agentId: agent.id,
-      reason: `Context reached ${pct}% (${(agent.usedTokens as number).toLocaleString("en-US")} tokens), past Smart Compact's last-resort line at ${line}%, with no compaction of the session's own. Smart Session compacts it in place of Claude Code's auto-compact.`,
+      reason: lastResortReason(pct, agent.usedTokens as number, line),
       statePath: statePathFor(agent.id),
       continueAfterCompaction: true,
       continuationMessage: null,

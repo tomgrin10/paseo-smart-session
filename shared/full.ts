@@ -224,7 +224,7 @@ export const FULL_REASON = "The conversation is full: the last turn was refused 
 
 /** What the person reads when the conversation could not be freed. */
 export function fullFailure(why: string): string {
-  return `This conversation is full and could not be compacted (${why.replace(/[.\s]+$/, "")}), so every message to it fails. Try /compact once more: if it works, the messages it refused are sent again. Otherwise start a new chat from here.`;
+  return `This conversation is full and could not be compacted (${why.replace(/^\W*compaction failed\s*[·:.-]\s*(?=\S)/i, "").replace(/[.\s]+$/, "")}), so every message to it fails. Try /compact once more: if it works, the messages it refused are sent again. Otherwise start a new chat from here.`;
 }
 
 /** What the person reads when it was compacted but its refused messages could not be sent again. */

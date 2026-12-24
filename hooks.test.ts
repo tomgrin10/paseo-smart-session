@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 
 import { managedFor } from "./server/install.ts";
 import { resumeInstructions } from "./shared/governor.ts";
-import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, profileFor } from "./shared/thresholds.ts";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, hardLimitFor, profileFor } from "./shared/thresholds.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -87,6 +87,22 @@ test("a big window asks for compaction far earlier, in percentage terms", async 
   assert.match(small, /Nothing is wrong yet/);
 });
 
+/** Root cause (2026-12-24): the table called every Haiku 200k. Until Paseo's reading was recorded, an agent past 180k tokens was told to end its turn, and nothing compacted it. */
+test("Haiku has a 1M window from version 5 on, like the other current models", async () => {
+  // @ts-expect-error -- a dependency-free hook module with no type declarations.
+  const { windowFor } = (await import("./server/hooklib/context.mjs")) as { windowFor: (model: string) => number };
+  const before = { id: process.env.PASEO_AGENT_ID, size: process.env.SMART_SESSION_CONTEXT_WINDOW };
+  delete process.env.PASEO_AGENT_ID; // Nothing recorded for this session yet: only the table knows.
+  delete process.env.SMART_SESSION_CONTEXT_WINDOW;
+  try {
+    for (const model of ["claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-6"]) assert.equal(windowFor(model), 1_000_000, model);
+    for (const model of ["claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022", "claude-3-haiku-20240307", "claude-sonnet-4-5"]) assert.equal(windowFor(model), 200_000, model);
+  } finally {
+    if (before.id !== undefined) process.env.PASEO_AGENT_ID = before.id;
+    if (before.size !== undefined) process.env.SMART_SESSION_CONTEXT_WINDOW = before.size;
+  }
+});
+
 test("a small window is left alone until it is genuinely full", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ss-hook-"));
   const advice = await adviceFrom(
@@ -159,8 +175,12 @@ test("settings on disk override the hook's built-in bands", async () => {
 
 test("past the hard limit a managed agent still in its turn is told to end it, again at each further percent (never-stuck-full)", async () => {
   // @ts-expect-error -- a dependency-free hook module with no type declarations.
-  const mirror = (await import("./server/hooklib/context.mjs")) as { DEFAULT_HARD_LIMIT: number };
+  const mirror = (await import("./server/hooklib/context.mjs")) as { DEFAULT_HARD_LIMIT: number; hardLimitFor: typeof hardLimitFor };
   assert.equal(mirror.DEFAULT_HARD_LIMIT, DEFAULT_HARD_LIMIT);
+  for (const [max, pct, expected] of [[200_000, 90, 86], [200_000, 75, 75], [1_000_000, 90, 90], [1_000_000, 95, 95], [258_400, 95, 89]] as const) {
+    assert.equal(hardLimitFor(max, pct), expected, `${pct}% of ${max}`);
+    assert.equal(mirror.hardLimitFor(max, pct), expected, "the hook's own copy");
+  }
   const home = mkdtempSync(join(tmpdir(), "ss-hook-"));
   const data = join(home, "plugin-data", "smart-session");
   mkdirSync(join(data, "managed"), { recursive: true });
