@@ -19,6 +19,7 @@ import { noteCancelledCompaction } from "./cancelled.mjs";
 import { continuationNotice } from "./continuation.mjs";
 import { detachedOnce, isPublishHelper, markDetachedTold } from "./context.mjs";
 import { killedJobsNotice, markKilledTold } from "./killed-jobs.mjs";
+import { isNested } from "../server/hooklib/nested.mjs";
 
 async function main() {
   if (isPublishHelper()) return;
@@ -36,6 +37,8 @@ async function main() {
   }
   // Subagents share the parent's tools; the parent is told.
   if (event.agent_id !== undefined && event.agent_id !== null) return;
+  // A claude the agent runs itself: not the agent (`server/hooklib/nested.mjs`).
+  if (isNested(event)) return;
   const name = event.hook_event_name;
   if (name !== "PostToolUseFailure" && name !== "UserPromptSubmit") return;
   // The replacing prompt is the first thing to run after a cancelled /compact: record it and say so.

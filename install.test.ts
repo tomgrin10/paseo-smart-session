@@ -98,8 +98,8 @@ test("an empty settings file gains exactly the managed entries", () => {
   assert.deepEqual(commandsFor(next, "Stop"), [cmd("ask-compact.mjs")]);
   // The one that cannot inject and the one that can, same script, two events.
   assert.deepEqual(commandsFor(next, "PostCompact"), [cmd("post-compact.mjs")]);
-  assert.deepEqual(commandsFor(next, "SessionStart"), [cmd("post-compact.mjs")]);
-  assert.equal(next.SessionStart?.[0]?.matcher, "compact");
+  assert.deepEqual(commandsFor(next, "SessionStart"), [cmd("post-compact.mjs"), cmd("name-session.mjs")]);
+  assert.deepEqual(next.SessionStart?.map((group) => group.matcher), ["compact", ""]);
 });
 
 test("reconcile writes the guarded stable shim, never an install directory", () => {
@@ -131,8 +131,8 @@ test("both older absolute forms migrate to the shim, once each", () => {
   assert.deepEqual(commandsFor(next, "PostToolUse"), [cmd("context-threshold.mjs"), cmd("publish-as.mjs")]);
   assert.deepEqual(commandsFor(next, "Stop"), [foreign.command, cmd("ask-compact.mjs")]);
   assert.deepEqual(commandsFor(next, "PostCompact"), [cmd("post-compact.mjs")]);
-  assert.deepEqual(commandsFor(next, "SessionStart"), [cmd("post-compact.mjs")]);
-  assert.equal(next.SessionStart?.length, 1);
+  assert.deepEqual(commandsFor(next, "SessionStart"), [cmd("post-compact.mjs"), cmd("name-session.mjs")]);
+  assert.equal(next.SessionStart?.length, 2);
   assert.match(cmd("ask-compact.mjs"), /^if \[ -f '\/paseo\/plugin-data\/smart-session\/hooks\/ask-compact\.mjs' \]/);
 });
 
@@ -316,7 +316,7 @@ test("a matcher group that only ever held our hook is dropped, not left empty", 
 /** An install directory holding every script a shim can name, at a given version. */
 function stubInstall(dir: string, version: string): void {
   mkdirSync(join(dir, "hooks"), { recursive: true });
-  for (const script of ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs"]) {
+  for (const script of ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs", "name-session.mjs"]) {
     writeFileSync(join(dir, "hooks", script), "// stub\n", "utf8");
   }
   writeFileSync(join(dir, "mcp.mjs"), "// stub\n", "utf8");
@@ -473,11 +473,11 @@ const events = (path: string) => Object.keys(JSON.parse(readFileSync(path, "utf8
 test("each feature brings only its own hooks", () => {
   // The detached-tools hooks ride along with either feature: the tools exist whatever is on. So does Stop, which also
   // names background jobs a session restart killed (its compaction ask checks Smart Compact itself).
-  assert.deepEqual(managedFor({ compact: false, publish: true }).map((m) => m.script), ["ask-compact.mjs", "publish-as.mjs", "publish-as.mjs", "detached.mjs", "detached.mjs"]);
+  assert.deepEqual(managedFor({ compact: false, publish: true }).map((m) => m.script), ["ask-compact.mjs", "name-session.mjs", "publish-as.mjs", "publish-as.mjs", "detached.mjs", "detached.mjs"]);
   assert.ok(!managedFor({ compact: true, publish: false }).some((m) => m.script === "publish-as.mjs"));
   assert.deepEqual(managedFor({ compact: false, publish: false }), []);
   const publishOnly = reconcile({ Stop: [{ matcher: "", hooks: [foreign] }] }, SHIMS, { compact: false, publish: true });
-  assert.deepEqual(Object.keys(publishOnly).sort(), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop", "UserPromptSubmit"]);
+  assert.deepEqual(Object.keys(publishOnly).sort(), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"]);
   assert.deepEqual(commandsFor(publishOnly, "Stop"), [foreign.command, cmd("ask-compact.mjs")]);
 });
 
@@ -489,8 +489,8 @@ test("a fresh install with Smart Compact off still gets the Artifact hook, and n
 
   const report = await installer.install({ registerMcp: false });
   assert.equal(report.error, null);
-  assert.deepEqual(report.hooks, ["Stop", "PreToolUse:Artifact|ArtifactData|ArtifactComments", "PostToolUse:Artifact", "PostToolUseFailure:mcp__paseo__smart_.*", "UserPromptSubmit"]);
-  assert.deepEqual(events(join(claudeDir, "settings.json")), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop", "UserPromptSubmit"]);
+  assert.deepEqual(report.hooks, ["Stop", "SessionStart", "PreToolUse:Artifact|ArtifactData|ArtifactComments", "PostToolUse:Artifact", "PostToolUseFailure:mcp__paseo__smart_.*", "UserPromptSubmit"]);
+  assert.deepEqual(events(join(claudeDir, "settings.json")), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"]);
 });
 
 test("turning publishing off removes the Artifact hook, and turning it on adds it back", async () => {
@@ -523,7 +523,7 @@ test("turning Smart Compact off removes its hooks and keeps the Artifact hook", 
 
   writePluginSettings(paseoHome, { enabled: false });
   await installer.install({ registerMcp: false });
-  assert.deepEqual(events(path), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop", "UserPromptSubmit"]);
+  assert.deepEqual(events(path), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"]);
 
   writePluginSettings(paseoHome, { enabled: false, publishAsMain: false });
   const none = await installer.install({ registerMcp: false });
@@ -565,7 +565,7 @@ test("a custom PASEO_HOME owns the person's settings when the default home has n
   assert.equal(ownsSettings(relTarget, { paseoHome: join(sandbox, "paseo"), home: sandbox, configDir: config, userHome: user }), false, "a chain of links ending in ~/.claude");
 });
 
-test("upgrading from 3.7.0 with a custom PASEO_HOME keeps its eight hooks, with or without Smart Session in ~/.paseo", async () => {
+test("upgrading from 3.7.0 with a custom PASEO_HOME keeps its hooks and gains the new one, with or without Smart Session in ~/.paseo", async () => {
   for (const defaultInUse of [false, true]) {
     const { paseoHome, pluginDir } = fakeInstall();
     const user = mkdtempSync(join(tmpdir(), "upgrade-user-"));
@@ -590,7 +590,7 @@ test("upgrading from 3.7.0 with a custom PASEO_HOME keeps its eight hooks, with 
       assert.equal(report.pluginDir, pluginDir);
       const after = JSON.parse(readFileSync(file, "utf8"));
       const ours = Object.values(after.hooks as ReturnType<typeof reconcile>).flat().flatMap((g) => g.hooks ?? []).filter((h) => String(h.command).includes(`'${shims}/`));
-      assert.equal(ours.length, 8, `default home in use: ${defaultInUse}`);
+      assert.equal(ours.length, 9, `default home in use: ${defaultInUse}`);
       assert.equal(commandsFor(after.hooks, "Stop").filter((c) => c === foreign.command).length, 1);
     } finally {
       process.env.HOME = saved.HOME;

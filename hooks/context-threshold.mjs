@@ -26,6 +26,7 @@ import { recordNowAsk, shouldAskNow } from "./asks.mjs";
 import { BANDS, hardLimitFor, DEFAULT_THRESHOLDS, detachedOnce, isManaged, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
 import { BRIDGE } from "./ask.mjs";
 import { clearPending, pluginDir, readPending, statePath } from "./pointer.mjs";
+import { isNested } from "../server/hooklib/nested.mjs";
 
 function latchPathFor(sessionId) {
   return join(pluginDir(), "thresholds", `${sessionId}.json`);
@@ -109,6 +110,8 @@ async function main() {
   // Subagents have their own short-lived windows and their own stop conditions;
   // warning them about the main thread's occupancy would be noise.
   if (event.agent_id !== undefined && event.agent_id !== null) return;
+  // A claude the agent runs itself: not the agent (`server/hooklib/nested.mjs`).
+  if (isNested(event)) return;
   const transcriptPath = event.transcript_path;
   const sessionId = event.session_id;
   if (typeof transcriptPath !== "string" || typeof sessionId !== "string") return;

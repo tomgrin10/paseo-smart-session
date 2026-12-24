@@ -18,6 +18,7 @@
 
 import { isPublishHelper } from "./context.mjs";
 import { handleCompactEvent } from "../server/hooklib/compact-event.mjs";
+import { isNested } from "../server/hooklib/nested.mjs";
 
 async function main() {
   if (isPublishHelper()) return;
@@ -34,6 +35,8 @@ async function main() {
   } catch {
     return;
   }
+  // A claude the agent runs itself: not the agent (`server/hooklib/nested.mjs`).
+  if (isNested(event)) return;
   const out = await handleCompactEvent(event);
   if (out !== null) await new Promise((resolve) => process.stdout.write(out, resolve));
 }

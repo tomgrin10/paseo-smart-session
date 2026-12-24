@@ -1041,6 +1041,10 @@ interactive Claude/Codex sessions:
   instance and re-bound only by a session open). The worker records its instance
   (`tools-instance.json`) and each attach its instance (`tools/native-<agentId>.json`); a mismatch is "detached", and the
   agent is pointed at the bridge (`bridgeCommand` ... `mcp.mjs call <tool> '<json>'`, on the desktop app's runtime there) meanwhile.
+- **Invariant `hooks-act-only-for-the-agents-own-session`**: `PASEO_AGENT_ID` doesn't prove a hook runs in the agent. A
+  `claude -p` started from the agent's shell inherits it. Every hook that speaks to or records for the agent checks
+  `isNested` (`server/hooklib/nested.mjs`) first; `hooks/name-session.mjs` and `NO_SHELL` in `server/session-mcp.ts` give it what
+  it reads. `publish-as.mjs` doesn't: it is about the account, which the child shares.
 - **Invariant: a detached session is told once per worker instance, through a hook that actually fires.**
   `detachedOnce`/`markDetachedTold` (`server/hooklib/context.mjs`, latch `tools/told-<agentId>.json`) gate it; it rides
   `PostToolUse` on any tool (`context-threshold.mjs`), `PostToolUseFailure` on `mcp__paseo__smart_.*` and

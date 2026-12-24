@@ -29,6 +29,7 @@ import { askable, compose } from "./ask.mjs";
 import { noteCancelledCompaction } from "./cancelled.mjs";
 import { recordAsk, shouldAsk } from "./asks.mjs";
 import { killedJobsNotice, markKilledTold } from "./killed-jobs.mjs";
+import { isNested } from "../server/hooklib/nested.mjs";
 import { recordTurnEnd } from "../server/hooklib/turn-end.mjs";
 
 function emit(text) {
@@ -58,6 +59,8 @@ async function main() {
 
   // Subagents have their own short-lived windows and their own stop conditions.
   if (event.agent_id !== undefined && event.agent_id !== null) return;
+  // A claude the agent runs itself: not the agent (`server/hooklib/nested.mjs`).
+  if (isNested(event)) return;
 
   // Every main-thread turn end, before anything below can return: "Compact before the prompt cache expires" measures
   // the idle spell from here (`server/hooklib/turn-end.mjs`). Records only.

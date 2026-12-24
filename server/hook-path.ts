@@ -53,7 +53,7 @@ export function launcherFor(runtime: McpRuntime): Launcher | null {
 }
 
 /** The scripts that get a shim: the hooks, and the agent-facing MCP server. */
-export const SHIMMED = ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs", "mcp.mjs"] as const;
+export const SHIMMED = ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs", "name-session.mjs", "mcp.mjs"] as const;
 export type Shimmed = (typeof SHIMMED)[number];
 
 /**
