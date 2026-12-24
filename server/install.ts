@@ -62,6 +62,8 @@ const MANAGED = [
   { event: "Stop", matcher: "", script: "ask-compact.mjs", feature: "tools" },
   { event: "PostCompact", matcher: "", script: "post-compact.mjs", feature: "compact" },
   { event: "SessionStart", matcher: "compact", script: "post-compact.mjs", feature: "compact" },
+  // Names the session to its own shell, so a claude the agent runs there isn't taken for the agent (`server/hooklib/nested.mjs`).
+  { event: "SessionStart", matcher: "", script: "name-session.mjs", feature: "tools" },
   // Publishes an artifact as the main account through a helper agent, which takes 10-20 s and may
   // queue behind another; the hook gives up at 160 s (`hooks/publish-as.mjs`). Data, comments and
   // reads of a page another account owns run on that account the same way.
@@ -90,7 +92,7 @@ export function managedFor(features: HookFeatures) {
 }
 
 /** Every script we might have written, including into an older install's path. */
-const OUR_SCRIPTS = ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs"];
+const OUR_SCRIPTS = ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs", "name-session.mjs"];
 
 const HOOK_TIMEOUT_SECONDS = 10;
 

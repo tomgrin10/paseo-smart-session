@@ -14,7 +14,7 @@ async function fixture(t: test.TestContext, config: Record<string, unknown> = {}
   t.after(async () => { if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous; await rm(home, { recursive: true, force: true }); });
   const directory = join(home, "plugin");
   await mkdir(join(directory, "hooks"), { recursive: true });
-  for (const script of ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs"]) await writeFile(join(directory, "hooks", script), "// fixture");
+  for (const script of ["context-threshold.mjs", "ask-compact.mjs", "post-compact.mjs", "publish-as.mjs", "detached.mjs", "name-session.mjs"]) await writeFile(join(directory, "hooks", script), "// fixture");
   await writeFile(join(directory, "mcp.mjs"), "// fixture");
   await writeFile(join(home, "config.json"), JSON.stringify({ plugins: { "smart-session": { path: directory } }, ...config }));
   let callback: any, removed = false;
@@ -32,12 +32,14 @@ test("Paseo 0.15+: tools go on request.tools, with no per-agent process", async 
     assert.equal(result.mcpServers, request.mcpServers, "no stdio server");
     assert.deepEqual(result.tools.map((tool: { name: string }) => tool.name), ["other_tool", "smart_context_status", "smart_budget_status", "smart_accounts_report", "smart_guard_move_now", "smart_checkpoint", "smart_request_compaction", "smart_defer_compaction", "smart_publish_as", "smart_publish_as_settings", "smart_report_issue", "smart_report_send"]);
     assert.equal(result.env.KEEP, "yes"); assert.equal(result.env.SMART_SESSION_TOOLS, "native");
+    assert.equal(result.env.SMART_SESSION_SHELL_OF, "", "no launch starts inside another session's shell"); assert.equal(result.env.CODEX_THREAD_ID, "");
   }
   assert.equal(request.tools.length, 1, "the request is not mutated");
   assert.equal(await open({ ...request, purpose: "history" }), undefined);
   assert.equal(await open({ ...request, labels: { "plugin-tools/enabled": "false" } }), undefined);
   await writeSettings({ enabled: false });
-  assert.equal(await open(request), undefined);
+  const off = await open(request);
+  assert.equal(off.tools, request.tools, "off: no tools"); assert.deepEqual(off.env, { KEEP: "yes", SMART_SESSION_SHELL_OF: "", CODEX_THREAD_ID: "" });
   await writeSettings({ enabled: true }); // the settings path is fixed at import
   assert.equal(remove(), true);
 });

@@ -11,6 +11,7 @@ When a conversation gets full, Smart Session now frees it and the agent carries 
 - **The chat tells you when that didn't work.** If you then compact it yourself, the refused messages are sent again. It also says when a compaction an agent asked for was dropped.
 - Haiku 5 counts as a 1M window from its first turn, so it's no longer asked to compact far too early.
 - A compaction Smart Session started by itself is now titled "Automatic compaction" in the chat.
+- When an agent runs `claude -p` itself, Smart Session no longer mistakes that Claude for the agent: it isn't asked to compact, and it keeps Claude Code's own auto-compact.
 
 ## 3.10.6 (2026-12-24)
 

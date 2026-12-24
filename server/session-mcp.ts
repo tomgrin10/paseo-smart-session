@@ -1,4 +1,5 @@
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { AUTO_COMPACT_OURS, SHELL_OF } from "./hooklib/nested.mjs";
 import { HELPER_ENV, HELPER_LABEL } from "../shared/publish-as.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -16,6 +17,9 @@ const paseoHome = () => process.env.PASEO_HOME ?? join(homedir(), ".paseo");
 async function paseoConfig(): Promise<Record<string, any> | null> {
   try { return JSON.parse(await readFile(join(paseoHome(), "config.json"), "utf8")); } catch { return null; }
 }
+
+/** `hooks-act-only-for-the-agents-own-session`: no launch starts inside another session's shell (`hooklib/nested.mjs`). */
+export const NO_SHELL = { [SHELL_OF]: "", CODEX_THREAD_ID: "" };
 
 /** Providers whose sessions get the tools. A test harness may widen it to its fixture provider. */
 const providers = () => (process.env.SMART_SESSION_TOOL_PROVIDERS ?? "claude,codex").split(",").map((name) => name.trim());
@@ -39,15 +43,16 @@ export function contributeSessionMcp(server: PluginServerContext, invoke: Invoke
   } catch { /* Without it the hooks assume the tools are attached. */ }
   return server.before("agent.session_open", async ({ request }) => {
     if (request.purpose !== "interactive" || !providers().includes(request.provider)
-      || request.labels["plugin-tools/enabled"] === "false" || !(await readSettings()).enabled) return;
+      || request.labels["plugin-tools/enabled"] === "false") return;
+    if (!(await readSettings()).enabled) return { ...request, env: { ...request.env, ...NO_SHELL } }; // The hooks of "publish as" still run.
     // A publish-as helper gets none of Smart Session: it can't checkpoint, compact or enrol itself.
     if (request.labels[HELPER_LABEL.key] === HELPER_LABEL.value || request.env?.[HELPER_ENV] === "1") return;
     const compaction = await compactionEnv(request);
     if (process.env.SMART_SESSION_FORCE_STDIO !== "1" && nativeToolsAvailable(request, await paseoConfig())) {
       await writeFile(join(data, "tools", `native-${request.agentId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`), JSON.stringify({ instance })).catch(() => undefined);
-      return { ...request, env: { ...request.env, ...compaction, SMART_SESSION_TOOLS: "native" }, tools: [...request.tools, ...nativeTools(invoke)] };
+      return { ...request, env: { ...request.env, ...NO_SHELL, ...compaction, SMART_SESSION_TOOLS: "native" }, tools: [...request.tools, ...nativeTools(invoke)] };
     }
-    return withStdio({ ...request, env: { ...request.env, ...compaction } });
+    return withStdio({ ...request, env: { ...request.env, ...NO_SHELL, ...compaction } });
   });
 }
 
@@ -72,7 +77,9 @@ async function compactionEnv(request: PluginSessionOpenRequest): Promise<Record<
     managed = false; // Unreadable: Claude Code keeps its own, which is never worse than today.
   }
   if (request.provider === "claude") markManaged(request.agentId, managed);
-  return managed ? { DISABLE_AUTO_COMPACT: "1" } : {};
+  if (!managed) return {};
+  const theirs = request.env?.DISABLE_AUTO_COMPACT ?? process.env.DISABLE_AUTO_COMPACT; // The person's own choice holds in a child too.
+  return { DISABLE_AUTO_COMPACT: "1", ...(theirs ? {} : { [AUTO_COMPACT_OURS]: "1" }) };
 }
 
 async function withStdio(request: PluginSessionOpenRequest): Promise<PluginSessionOpenRequest | void> {
