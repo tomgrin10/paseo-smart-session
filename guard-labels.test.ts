@@ -128,3 +128,14 @@ test("row-badges: with nothing held and nothing labelled, the host isn't asked",
   await f.labels().refresh();
   assert.equal(asked, 0); assert.deepEqual(f.calls, []);
 });
+
+test("gone-agents-are-left-alone: the label of an archived workspace is forgotten and doesn't hold up the others", async t => {
+  const f = await fixture(t); f.disable();
+  const s = await f.store.read(); s.labelledWorkspaces = ["gone", "w"]; await f.store.write(s);
+  const assign = f.client.setWorkspaceLabel!; let tries = 0;
+  f.client.setWorkspaceLabel = async options => { if (options.workspaceId === "gone") { tries++; throw new Error("Workspace not found"); } return assign(options); };
+  const labels = f.labels(); await labels.refresh(); await labels.refresh();
+  assert.equal(tries, 1); assert.equal(labels.error, null);
+  assert.deepEqual(f.calls.map(c => [c.workspaceId, c.assigned]), [["w", false]]);
+  assert.deepEqual((await f.store.read()).labelledWorkspaces, []);
+});

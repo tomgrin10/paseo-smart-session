@@ -220,6 +220,10 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
         continue;
       }
       if (row.continueAfterCompaction && row.resumedVia === null) continue;
+      // Archived (Paseo doesn't list it then), or not back yet after a restart: a message would unarchive and wake it
+      // (`gone-agents-are-left-alone`). Still owed if it comes back in time.
+      const agent = agents.get(row.agentId);
+      if (agent === undefined || agent.archivedAt) continue;
       sentTo.add(row.agentId);
       try {
         await io.resend?.(client, row);

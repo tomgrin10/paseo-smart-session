@@ -898,3 +898,50 @@ test("hold-ends-accounted invariant: every ended hold records what followed it",
   assert.deepEqual(g.calls.sent, [], "a hold that stopped nothing wakes nothing");
   assert.deepEqual([idle.phase, idle.followUp?.outcome, idle.followUp?.reason], ["resumed", "skipped", "nothing-running"]);
 });
+
+// `gone-agents-are-left-alone` (2026-12-24): the "released" chat row of a hold on an agent archived meanwhile was asked
+// for on every pass, "Unknown agent" each time, for ever: Paseo appends nothing to an archived agent's chat.
+for (const how of ["archived", "deleted"] as const) test(`gone-agents-are-left-alone: a hold on an agent that is ${how} ends, and its chat rows are not tried again`, async t => {
+  const asked: string[] = [];
+  const f = await fixture(t, {}, undefined, async (agentId, notification) => {
+    asked.push(`${agentId} ${notification.data.event}`);
+    const agent = f.agents.find(a => a.id === agentId);
+    if (!agent || agent.archivedAt) throw new Error(`Unknown agent '${agentId}'`);
+  });
+  await f.engine.tick(); await f.engine.deliverTimeline(); assert.deepEqual(asked, ["a paused"]);
+  if (how === "archived") f.agents[0].archivedAt = iso(base + 1000); else f.agents.splice(0, 1);
+  for (let i = 0; i < 5; i++) { await f.engine.tick(); await f.engine.deliverTimeline(); }
+  assert.equal((await f.store.read()).pauses[0].phase, "cancelled");
+  assert.deepEqual(asked, ["a paused"], "nobody can read its chat");
+  assert.equal(f.engine.timelineError, null, "and nothing is shown as awaiting delivery");
+});
+test("gone-agents-are-left-alone: a row left unsent by an earlier version is settled, and other agents still get theirs", async t => {
+  const asked: string[] = []; let away = true;
+  const f = await fixture(t, {}, undefined, async (agentId) => { asked.push(agentId); if (away) throw new Error("daemon away"); });
+  f.agents.push({ ...f.agents[0], id: "b" });
+  await f.engine.tick(); await f.engine.deliverTimeline(); assert.deepEqual(asked, ["a", "b"]);
+  f.agents[0].archivedAt = iso(base + 1000); away = false; asked.length = 0;
+  await f.engine.deliverTimeline(); await f.engine.deliverTimeline();
+  assert.deepEqual(asked, ["b"]);
+  assert.ok((await f.store.read()).pauses.every(p => p.notifications!.every(n => n.delivery === "sent")));
+});
+test("gone-agents-are-left-alone: while Paseo can't be asked, a chat row is kept and tried again", async t => {
+  let fails = true; const asked: string[] = [];
+  const f = await fixture(t, {}, undefined, async (agentId) => { asked.push(agentId); if (fails) throw new Error("daemon away"); });
+  await f.engine.tick();
+  const fetchAgent = f.client.fetchAgent; f.client.fetchAgent = async () => { throw new Error("daemon away"); };
+  await f.engine.deliverTimeline(); assert.match(f.engine.timelineError!, /awaiting delivery/);
+  f.client.fetchAgent = fetchAgent; fails = false;
+  await f.engine.deliverTimeline(); assert.equal(asked.length, 2); assert.equal(f.engine.timelineError, null);
+});
+test("gone-agents-are-left-alone: a hold ends with its agent also while the guard is off or waits for a person's check", async t => {
+  const off = await fixture(t); await off.engine.tick();
+  off.policy({ enabled: false }); await off.engine.tick(); assert.equal((await off.store.read()).pauses[0].phase, "waiting", "kept while its agent is there");
+  off.agents[0].archivedAt = iso(base + 1000); await off.engine.tick();
+  assert.equal((await off.store.read()).pauses[0].phase, "cancelled", "off");
+  const check = await fixture(t); await check.engine.tick();
+  const state = await check.store.read(); state.pauses[0].phase = "attention"; state.pauses[0].manualResume = true; await check.store.write(state);
+  await check.engine.tick(); assert.equal((await check.store.read()).pauses[0].phase, "attention", "kept while its agent is there");
+  check.agents[0].archivedAt = iso(base + 1000); await check.engine.tick();
+  assert.equal((await check.store.read()).pauses[0].phase, "cancelled", "a person's check");
+});
