@@ -2,6 +2,16 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.11.0 (2026-12-25)
+
+When a conversation gets full, Smart Session now frees it and the agent carries on.
+
+- **"Prompt is too long" no longer leaves an agent stuck.** Smart Session compacts the conversation right away and sends the refused messages again, in order. For Claude and Codex.
+- **New setting: Hard limit**, 90% by default. Past it, a Claude agent is told to end its turn and is then compacted, even if it had put that off. On a 200k window it acts at 86% at most.
+- **The chat tells you when that didn't work.** If you then compact it yourself, the refused messages are sent again. It also says when a compaction an agent asked for was dropped.
+- Haiku 5 counts as a 1M window from its first turn, so it's no longer asked to compact far too early.
+- A compaction Smart Session started by itself is now titled "Automatic compaction" in the chat.
+
 ## 3.10.6 (2026-12-24)
 
 Agents in every workspace get compacted, and Smart Session no longer cuts off a turn that is just starting.

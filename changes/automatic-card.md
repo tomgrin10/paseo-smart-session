@@ -1,1 +1,0 @@
-- A compaction Smart Session started by itself is titled "Automatic compaction" in the chat, not "Compaction the agent asked for".
