@@ -244,8 +244,8 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
       });
       const source = <View style={{ flexDirection: "row", alignItems: "center", columnGap: 12, flexWrap: "wrap" }}>
         <Text style={t.small}>{own === null ? "Your default" : "Changed for this session"}</Text>
-        {draft !== null ? null : <TextLink theme={theme} compact={compact} icon="Pencil" label="Change" onPress={() => { setProblem(null); setDraft({ compact: String(lines.compact), now: own?.now == null ? null : String(lines.now) }); }} />}
-        {own === null || draft !== null ? null : <TextLink theme={theme} compact={compact} icon="RotateCcw" label="Use default" onPress={() => void save(null)} />}
+        <TextLink theme={theme} compact={compact} icon="Pencil" label="Change" onPress={() => { setProblem(null); setDraft({ compact: String(lines.compact), now: own?.now == null ? null : String(lines.now) }); }} />
+        {own === null ? null : <TextLink theme={theme} compact={compact} icon="RotateCcw" label="Use default" onPress={() => void save(null)} />}
       </View>;
       if (draft === null) return { source, editor: null };
       const number = (value: string) => (/^\d{1,2}$/.test(value.trim()) ? Number(value) : Number.NaN);
@@ -263,7 +263,8 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
           <Text style={t.meta}>%</Text>
         </View>
       </View>;
-      return { source, editor: <View style={{ gap: 8 }}>
+      // The form stands in for the sentence and its source: the numbers are in the head above, and Save stays in view.
+      return { source: null, editor: <View style={{ gap: 8, paddingTop: 4 }}>
         <View style={{ flexDirection: "row", gap: 12 }}>
           {field("End of turn", draft.compact, (value) => setDraft({ ...draft, compact: value }))}
           {field("Mid-turn", draft.now ?? follows, (value) => setDraft({ ...draft, now: value }))}
@@ -309,7 +310,7 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={t.label}>Smart Compact</Text>
-              <Text style={t.meta}>{compactMeta}</Text>
+              {linesPart?.editor ? null : <Text style={t.meta}>{compactMeta}</Text>}
             </View>
             <Switch theme={theme} label="Smart Compact for this session" hideLabel value={enrolled} disabled={saving !== null} compact={compact} onChange={(next) => void toggleCompact(next)} />
           </View>
