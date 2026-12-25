@@ -11,6 +11,7 @@ import type { GuardClient } from "./server/guard/client.ts";
 import { QUOTA_FAILURE } from "./shared/guard/transient.ts";
 import type { ProcessControl, Suspension } from "./server/guard/processes.ts";
 import type { PublishTimeline } from "./server/guard/timeline.ts";
+import { listedBy } from "./test-listing.ts";
 
 const base = Date.parse("2026-10-06T10:00:00Z");
 const end = base + 3600_000;
@@ -45,7 +46,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, patch: Parti
   let usage: Usage = { fetchedAt: iso(now), providers: [{ providerId: "claude", status: "available", windows: [{ id: "five_hour", usedPct: 100, resetsAt: iso(end) }] }] };
   const calls: { stopped: string[]; sent: string[]; ids: string[] } = { stopped: [], sent: [], ids: [] };
   const client: GuardClient = {
-    fetchAgents: async () => ({ entries: agents.map(agent => ({ agent: { ...agent } })) }),
+    fetchAgents: async options => ({ entries: agents.filter(listedBy(options)).map(agent => ({ agent: { ...agent } })) }),
     fetchAgent: async id => { const a = agents.find(a => a.id === id); return a ? { agent: { ...a } } : null; },
     listProviderUsage: async () => usage,
     cancelAgent: async id => { calls.stopped.push(id); const a = agents.find(a => a.id === id)!; a.status = "idle"; a.activeTurn = null; },
@@ -945,4 +946,31 @@ test("gone-agents-are-left-alone: a hold ends with its agent also while the guar
   await check.engine.tick(); assert.equal((await check.store.read()).pauses[0].phase, "attention", "kept while its agent is there");
   check.agents[0].archivedAt = iso(base + 1000); await check.engine.tick();
   assert.equal((await check.store.read()).pauses[0].phase, "cancelled", "a person's check");
+});
+
+// `pass-costs-the-open-agents`
+test("a guard pass lists only the open agents and never reads a closed one nothing is held for", async t => {
+  const f = await fixture(t);
+  f.agents.push({ id: "old", provider: "claude", status: "closed", title: "Done long ago" });
+  const listed: string[] = [], read: string[] = [];
+  const { fetchAgents, fetchAgent } = f.client;
+  f.client.fetchAgents = async options => { const page = await fetchAgents(options); listed.push(...page.entries.map(e => e.agent.id)); return page; };
+  f.client.fetchAgent = async id => { read.push(id); return fetchAgent(id); };
+  await f.engine.tick(); await f.engine.tick();
+  assert.deepEqual(f.calls.stopped, ["a"]);
+  assert.ok(!listed.includes("old") && !read.includes("old"));
+});
+test("a hold on a closed agent that can't be read now is left as it is, and the others go on", async t => {
+  const f = await fixture(t); await f.engine.tick();
+  const before = (await f.store.read()).pauses[0]; assert.equal(before.phase, "waiting");
+  f.agents[0].status = "closed";
+  f.agents.push({ id: "b", provider: "claude", status: "running", title: "Other", workspaceId: "w", lastUserMessageAt: iso(base - 1000), activeTurn: { turnId: "t2" } });
+  const { fetchAgent } = f.client;
+  f.client.fetchAgent = async id => { if (id === "a") throw new Error("timeout"); return fetchAgent(id); };
+  await f.engine.tick();
+  const pauses = (await f.store.read()).pauses;
+  assert.equal(pauses.find(p => p.agentId === "a")!.phase, "waiting");
+  assert.deepEqual(f.calls.stopped, ["a", "b"]);
+  f.client.fetchAgent = fetchAgent; await f.engine.tick();
+  assert.equal((await f.store.read()).pauses.find(p => p.agentId === "a")!.phase, "cancelled");
 });

@@ -10,7 +10,7 @@ import { sendQueued, type TurnBehavior } from "../send-queued.ts";
  * versions, and the engine checks for them before relying on them.
  */
 export interface GuardClient {
-  fetchAgents(options?: { filter?: { includeArchived?: boolean }; page?: { limit: number; cursor?: string } }): Promise<{
+  fetchAgents(options?: { filter?: { statuses?: readonly Agent["status"][] }; page?: { limit: number; cursor?: string } }): Promise<{
     entries: readonly { agent: Agent }[];
     pageInfo?: { hasMore: boolean; nextCursor?: string | null };
   }>;

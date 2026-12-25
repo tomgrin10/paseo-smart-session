@@ -1,0 +1,1 @@
+- Pause at the limit uses much less processor time on a host with many closed sessions: it now looks only at the open ones.

@@ -115,7 +115,9 @@ export class BackgroundRestart {
     saved.waiting = waiting;
     const ready: string[] = [];
     for (const [agentId, noted] of Object.entries(waiting.sessions)) {
-      const agent = byId.get(agentId);
+      // The guard lists only open agents, and a restart leaves these closed.
+      let agent = byId.get(agentId);
+      try { agent ??= (await client.fetchAgent(agentId))?.agent; } catch { continue; } // Can't be read now: it keeps waiting.
       // Paseo can list a session late while it loads, and shows one that is only being opened as initializing.
       if (agent ? agent.status === "initializing" : now - noted.restartAt <= BACKGROUND_RECENT_MS) continue;
       if (!agent || agent.archivedAt || !["closed", "idle"].includes(agent.status) || agent.provider !== noted.provider ||

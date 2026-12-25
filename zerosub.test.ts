@@ -12,6 +12,7 @@ import { PolicySchema, type Agent, type Policy, type Usage } from "./shared/guar
 import { accountOf, accountView, paseoWindowId, parseZeroSub, type ZeroSubSnapshot } from "./shared/guard/zerosub.ts";
 import type { GuardClient } from "./server/guard/client.ts";
 import type { ProcessControl } from "./server/guard/processes.ts";
+import { listedBy } from "./test-listing.ts";
 
 const base = Date.parse("2026-10-06T10:00:00Z");
 const end = base + 3600_000;
@@ -165,7 +166,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, options: { n
   let snapshot: ZeroSubSnapshot | null = snapshotOf();
   const calls = { stopped: [] as string[], sent: [] as string[] };
   const client: GuardClient = {
-    fetchAgents: async () => ({ entries: agents.map(agent => ({ agent: { ...agent } })) }),
+    fetchAgents: async options => ({ entries: agents.filter(listedBy(options)).map(agent => ({ agent: { ...agent } })) }),
     fetchAgent: async id => { const a = agents.find(a => a.id === id); return a ? { agent: { ...a } } : null; },
     listProviderUsage: async () => usage,
     cancelAgent: async id => { calls.stopped.push(id); const a = agents.find(a => a.id === id)!; a.status = "idle"; a.activeTurn = null; },
