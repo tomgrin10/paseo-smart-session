@@ -5,6 +5,7 @@
  * sessions lost the Artifact tool, the helper's prompt allowed no other tool, and every republish
  * failed. The helpers here are stand-ins that do what their prompt asks with whichever tools they have.
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

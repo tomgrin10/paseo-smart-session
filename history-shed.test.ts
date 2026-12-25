@@ -16,6 +16,7 @@
  *   chain Claude rebuilds is the same, record for record.
  * - Off unless the person turns it on; no install, upgrade or size turns it on.
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";

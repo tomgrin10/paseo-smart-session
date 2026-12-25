@@ -2,6 +2,7 @@
  * Issue #81: Paseo accepts several comma-separated `daemon.listen` addresses; Smart Session built
  * `ws://<the whole list>/ws`, which `new URL` rejects, so every governor tick failed and nothing compacted.
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

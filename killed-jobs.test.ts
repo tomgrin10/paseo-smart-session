@@ -8,6 +8,7 @@
  * Invariant: no agent ends a turn idle while a job the restart killed was never rerun or reported. The
  * `UserPromptSubmit` and `Stop` hooks name every such job once, with "rerun it now or report why not".
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";

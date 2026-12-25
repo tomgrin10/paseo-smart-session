@@ -7,6 +7,7 @@
  * the agent read it as a person cancelling. Reproduced in an isolated 0.16 daemon with a real Claude session.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

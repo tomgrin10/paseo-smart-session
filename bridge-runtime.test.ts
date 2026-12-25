@@ -13,6 +13,7 @@
  * set, the two things Electron adds that these scripts read. The app folder's name has a space and a quote, so the printed command must quote properly.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

@@ -3,6 +3,7 @@
  * through one read), and a request for a compaction names the developer turns that have no task yet, as advice.
  * Without Follow-up, or with `compactionTasks` off, the pointer and the reply are what they were.
  */
+import "./test-tmp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";

@@ -8,6 +8,7 @@
  * and recovery against real files and a made-up Paseo: one agent whose chat fills up, and a `/compact` that empties it.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -4,6 +4,7 @@
  * plugin's idle CPU. These hold that, and that every read still sees exactly the file.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
