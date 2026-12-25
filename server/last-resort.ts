@@ -22,9 +22,12 @@ import { join } from "node:path";
 import type { AgentRow } from "./daemon.ts";
 import { LAST_RESORT_COOLDOWN_MS, type CompactionRequest } from "../shared/governor.ts";
 import { HELPER_LABEL } from "../shared/publish-as.ts";
-import { lastResortLine, lastResortReason } from "../shared/thresholds.ts";
+import { LINE_MOVED } from "../shared/governor.ts";
+import { lastResortReason } from "../shared/thresholds.ts";
 import { queue } from "./compaction-queue.ts";
 import { heldAgents } from "./idle-compact.ts";
+import { readTurnEnd } from "./hooklib/turn-end.mjs";
+import { linesChangedAt, sessionLines } from "./session-lines.ts";
 import { readSettings, statePathFor } from "./settings.ts";
 import { dataDir } from "./store.ts";
 
@@ -55,7 +58,7 @@ export function isManaged(agentId: string): boolean {
 /** Why the last resort leaves this agent alone, or null when it compacts it. */
 export function lastResortSkip(
   agent: AgentRow,
-  input: { managed: boolean; held: boolean; requests: readonly CompactionRequest[]; line: number },
+  input: { managed: boolean; held: boolean; requests: readonly CompactionRequest[]; line: number; unasked?: boolean },
   now = Date.now(),
 ): string | null {
   if (!input.managed) return "not managed";
@@ -64,11 +67,12 @@ export function lastResortSkip(
   if (agent.labels?.[HELPER_LABEL.key] !== undefined) return "publish helper";
   if (agent.usedTokens === null || agent.maxTokens === null || agent.maxTokens <= 0) return "no reading";
   if ((agent.usedTokens / agent.maxTokens) * 100 < input.line) return "below the line";
+  if (input.unasked) return "not asked at its new lines yet";
   if (input.held) return "held by Session Guard";
   const mine = input.requests.filter((row) => row.agentId === agent.id);
   if (mine.some((row) => row.state === "pending" || row.state === "sending")) return "already queued";
   // A /compact out recently, landed or not: it is the grader's and the retry rule's, not a second one's.
-  if (mine.some((row) => now - Date.parse(row.settledAt ?? row.createdAt) < LAST_RESORT_COOLDOWN_MS)) return "compacted moments ago";
+  if (mine.some((row) => row.error !== LINE_MOVED && now - Date.parse(row.settledAt ?? row.createdAt) < LAST_RESORT_COOLDOWN_MS)) return "compacted moments ago";
   return null;
 }
 
@@ -82,8 +86,13 @@ export async function queueLastResort(agents: readonly AgentRow[], now = Date.no
   const held = await heldAgents();
   const queued: CompactionRequest[] = [];
   for (const agent of candidates) {
-    const line = lastResortLine(settings.thresholds, agent.maxTokens ?? 0, settings.hardLimitPct);
-    const skip = lastResortSkip(agent, { managed: true, held: held === "all" || held.has(agent.id), requests, line }, now);
+    const { lastResort: line, hard } = sessionLines(agent.id, agent.maxTokens ?? 0, settings);
+    // Lines a person just lowered below where the session is: it is asked at its next turn end first. Past the hard
+    // limit there is no time for that.
+    const changedAt = linesChangedAt(agent.id);
+    const unasked = changedAt !== null && !(Date.parse(readTurnEnd(agent.id)?.at ?? "") > Date.parse(changedAt))
+      && ((agent.usedTokens ?? 0) / (agent.maxTokens || 1)) * 100 < hard;
+    const skip = lastResortSkip(agent, { managed: true, held: held === "all" || held.has(agent.id), requests, line, unasked }, now);
     if (skip !== null) continue;
     const pct = Math.round(((agent.usedTokens as number) / (agent.maxTokens as number)) * 100);
     const { request } = await queue.add({
@@ -93,6 +102,7 @@ export async function queueLastResort(agents: readonly AgentRow[], now = Date.no
       continueAfterCompaction: true,
       continuationMessage: null,
       origin: "last-resort",
+      line,
     });
     console.log(`[smart-session] ${agent.id.slice(0, 8)} at ${pct}%, past the last-resort line (${line}%): compaction queued`);
     queued.push(request);

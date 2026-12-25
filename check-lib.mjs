@@ -65,7 +65,7 @@ function location(file, root) {
 function importsOf(file) {
   const ast = parse(readFileSync(file, "utf8"), {
     sourceType: "module",
-    plugins: ["typescript", "jsx"],
+    plugins: [["typescript", { dts: /\.d\.[cm]?ts$/.test(file) }], "jsx"],
   });
   const imports = [];
   (function walk(node) {

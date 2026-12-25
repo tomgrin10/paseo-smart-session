@@ -21,7 +21,8 @@ import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/pl
 import type { AgentRow } from "./server/daemon.ts";
 import type { CompactionRequest } from "./shared/governor.ts";
 import { GONE, LAST_RESORT_COOLDOWN_MS, LOST_CAP_MS, compactionLine, retryVerdict } from "./shared/governor.ts";
-import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, hardLimitFirst, hardLimitHint, lastResortLine } from "./shared/thresholds.ts";
+import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, hardLimitFirst, hardLimitHint } from "./shared/thresholds.ts";
+import { linesFor } from "./shared/session-lines.mjs";
 
 const AGENT = "agent-owned";
 
@@ -147,6 +148,7 @@ test("a recovered row is not sent again when its compaction landed after all", a
   assert.equal(again.sends.length, 0, "the hook recorded one: no second /compact");
 });
 
+const lastResortLine = (thresholds: typeof DEFAULT_THRESHOLDS, maxTokens: number, hardLimitPct?: number) => linesFor({ thresholds, maxTokens, hardLimitPct }).lastResort;
 const small = lastResortLine(DEFAULT_THRESHOLDS, 200_000);
 const over = Math.ceil((small / 100) * 200_000) + 1_000;
 

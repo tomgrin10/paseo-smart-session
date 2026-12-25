@@ -16,6 +16,15 @@ export function linesSummary(lower: number, upper: number | null | undefined): s
   return typeof upper === "number" ? `asks at ${lower}%, mid-turn at ${upper}%` : `asks at ${lower}%`;
 }
 
+/**
+ * The popover's Smart Compact row: when this session is asked, and when it isn't asked any more. A mid-turn line at or
+ * past the hard limit is never reached, so it isn't named (the defaults on a 200k window).
+ */
+export function linesSentence(lines: { compact: number; now: number; lastResort: number; hard: number }, managed: boolean): string {
+  const mid = lines.now < lines.hard ? `, mid-turn from ${lines.now}%` : "";
+  return `Asked at the end of a turn from ${lines.compact}%${mid}.${managed ? ` Past ${lines.lastResort}% Smart Session compacts it.` : ""}`;
+}
+
 /** The popover's one sentence about where this session stands. */
 export function outlookSentence(
   outlook: ContextOutlook,

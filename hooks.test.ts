@@ -9,7 +9,8 @@ import { promisify } from "node:util";
 
 import { managedFor } from "./server/install.ts";
 import { resumeInstructions } from "./shared/governor.ts";
-import { DEFAULT_HARD_LIMIT, DEFAULT_THRESHOLDS, hardLimitFor, profileFor } from "./shared/thresholds.ts";
+import { linesFor } from "./shared/session-lines.mjs";
+import { DEFAULT_THRESHOLDS, hardLimitFor } from "./shared/thresholds.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -137,7 +138,7 @@ test("the hook and the plugin agree on where the bands are", async () => {
     [1_000_000, "claude-opus-5"],
     [200_000, "claude-haiku-4-5-20251001"],
   ] as const) {
-    const profile = profileFor(max, DEFAULT_THRESHOLDS);
+    const profile = linesFor({ thresholds: DEFAULT_THRESHOLDS, maxTokens: max });
     // Just below the first band: silent. Just above: speaks.
     const below = await runHook("hooks/context-threshold.mjs", {
       session_id: `below-${max}`,
@@ -175,12 +176,8 @@ test("settings on disk override the hook's built-in bands", async () => {
 });
 
 test("past the hard limit a managed agent still in its turn is told to end it, again at each further percent (never-stuck-full)", async () => {
-  // @ts-expect-error -- a dependency-free hook module with no type declarations.
-  const mirror = (await import("./server/hooklib/context.mjs")) as { DEFAULT_HARD_LIMIT: number; hardLimitFor: typeof hardLimitFor };
-  assert.equal(mirror.DEFAULT_HARD_LIMIT, DEFAULT_HARD_LIMIT);
   for (const [max, pct, expected] of [[200_000, 90, 86], [200_000, 75, 75], [1_000_000, 90, 90], [1_000_000, 95, 95], [258_400, 95, 89]] as const) {
     assert.equal(hardLimitFor(max, pct), expected, `${pct}% of ${max}`);
-    assert.equal(mirror.hardLimitFor(max, pct), expected, "the hook's own copy");
   }
   const home = mkdtempSync(join(tmpdir(), "ss-hook-"));
   const data = join(home, "plugin-data", "smart-session");

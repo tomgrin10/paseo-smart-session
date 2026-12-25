@@ -318,7 +318,7 @@ test("the ring carries a tick at each line", () => {
 import { pillPresentation } from "./client/pill-view.ts";
 
 test("the pill names both lines in a title short enough for the phone sheet header", () => {
-  const view = pillPresentation({ usedTokens: 336_000, maxTokens: 1_000_000 }, true, DEFAULT_THRESHOLDS);
+  const view = pillPresentation("a", { usedTokens: 336_000, maxTokens: 1_000_000 }, { enrolled: new Set(["a"]), thresholds: DEFAULT_THRESHOLDS, compactOn: true });
   assert.equal(view.title, "Context 34% full · asks at 30%, mid-turn at 40%");
   assert.equal(view.mark, 0.3);
   assert.equal(view.upper, 0.4);

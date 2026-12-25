@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 
 import { askable, compose } from "./ask.mjs";
 import { recordNowAsk, shouldAskNow } from "./asks.mjs";
-import { BANDS, hardLimitFor, DEFAULT_THRESHOLDS, detachedOnce, isManaged, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
+import { BANDS, DEFAULT_THRESHOLDS, detachedOnce, isManaged, isPublishHelper, markDetachedTold, occupancy, readSettings } from "./context.mjs";
 import { BRIDGE } from "./ask.mjs";
 import { clearPending, pluginDir, readPending, statePath } from "./pointer.mjs";
 import { isNested } from "../server/hooklib/nested.mjs";
@@ -142,6 +142,10 @@ async function main() {
   latch.lastUsed = now.used;
 
   const reached = BANDS.filter((band) => now.pct >= now.profile[band]);
+  // A person moved this session's lines: what was said at the old ones is said again when it reaches the new ones.
+  const lines = `${now.profile.compact}/${now.profile.now}`;
+  if (latch.lines !== lines) latch.fired = latch.fired.filter((band) => reached.includes(band));
+  latch.lines = lines;
   const crossed = reached.filter((band) => !latch.fired.includes(band));
   latch.fired = [...new Set([...latch.fired, ...crossed])];
   writeLatch(latchPath, latch);
@@ -149,7 +153,7 @@ async function main() {
   // Past the hard limit there is nothing to ask: Smart Session compacts it when this turn ends, and only the end of the
   // turn is missing. Said again at each further percent, whatever the agent deferred or was told before.
   const settings = readSettings();
-  if (settings.enabled && isManaged() && now.pct >= hardLimitFor(now.max, settings.hardLimitPct)) {
+  if (settings.enabled && isManaged() && now.pct >= now.profile.hard) {
     if (now.pct > (latch.hardAt ?? 0)) {
       latch.hardAt = now.pct;
       writeLatch(latchPath, latch);

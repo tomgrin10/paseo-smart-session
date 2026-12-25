@@ -17,7 +17,7 @@ import { ValueFeed, serveFeed } from "./server/feed.ts";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { Invoke } from "./server/native-tools.ts";
 
-import { closeDaemon, readAgents, withDaemon } from "./server/daemon.ts";
+import { closeDaemon, readAgent, readAgents, withDaemon } from "./server/daemon.ts";
 import { contextGrowth, projectFull } from "./server/growth.ts";
 import { install } from "./server/install.ts";
 import { describeWait, readRuns, recordCall, startPublish, waitPublish } from "./server/publish-as.ts";
@@ -48,10 +48,13 @@ import {
   listCompactions,
   requestCompaction,
   setEnrolment,
+  setSessionLines,
 } from "./shared/governor.ts";
 import { burnRatePctPerHour, finishedWindows, projectedExhaustion, segmentBlocks, thinPoints } from "./shared/blocks.ts";
 import { lifecycle, runTeardowns } from "./shared/lifecycle.ts";
-import { profileFor } from "./shared/thresholds.ts";
+import { listOwnLines, sessionLines, setOwnLines } from "./server/session-lines.ts";
+import { isManaged } from "./server/last-resort.ts";
+import { ownLinesIn, ownLinesOf, readLinesFile } from "./server/hooklib/own-lines.mjs";
 import { effectiveAt } from "./shared/usage.ts";
 
 // Importing the recorder for its side effect: it starts on load and records
@@ -210,11 +213,14 @@ export default function contribute(host: PluginServerContext) {
     try {
       const rows = await withDaemon((client) => readAgents(client));
       const growth = await contextGrowth();
-      const { thresholds } = await readSettings();
+      const settings = await readSettings();
+      const own = readLinesFile();
       const agents = rows
         .filter((row) => agentId === undefined || row.id === agentId)
         .filter((row) => row.usedTokens !== null && row.maxTokens !== null && row.maxTokens > 0)
-        .map((row) => ({
+        .map((row) => {
+          const lines = sessionLines(row.id, row.maxTokens!, settings, own);
+          return {
           agentId: row.id,
           title: row.title,
           provider: row.provider,
@@ -225,12 +231,17 @@ export default function contribute(host: PluginServerContext) {
           usedPct: Math.round((row.usedTokens! / row.maxTokens!) * 1000) / 10,
           costUsd: row.costUsd,
           growthTokensPerHour: growth.get(row.id) ?? null,
-          projectedFullAt: projectFull(row.usedTokens!, row.maxTokens!, growth.get(row.id) ?? null, thresholds),
-          compactAtPct: profileFor(row.maxTokens!, thresholds).compact,
-          compactNowAtPct: profileFor(row.maxTokens!, thresholds).now,
-          projectedNowAt: projectFull(row.usedTokens!, row.maxTokens!, growth.get(row.id) ?? null, thresholds, "now"),
+          projectedFullAt: projectFull(row.usedTokens!, row.maxTokens!, growth.get(row.id) ?? null, lines.compact),
+          compactAtPct: lines.compact,
+          compactNowAtPct: lines.now,
+          projectedNowAt: projectFull(row.usedTokens!, row.maxTokens!, growth.get(row.id) ?? null, lines.now),
           stateWrittenAt: stateWrittenAt(row.id),
-        }))
+          managed: isManaged(row.id),
+          lastResortPct: lines.lastResort,
+          hardLimitPct: lines.hard,
+          ownLines: ownLinesIn(own, row.id),
+          };
+        })
         .sort((a, b) => b.usedPct - a.usedPct);
       return { agents, error: null };
     } catch (error) {
@@ -317,14 +328,23 @@ export default function contribute(host: PluginServerContext) {
 
   server.handle(enrolmentState, async ({ since }) => {
     const settings = await readSettings();
-    const base = { showPill: settings.showPill, enabled: settings.enabled, thresholds: settings.thresholds };
+    const base = { showPill: settings.showPill, enabled: settings.enabled, thresholds: settings.thresholds, hardLimitPct: settings.hardLimitPct };
     const agents = await listEnrolment();
-    return since === undefined ? { ...base, agents } : { ...base, agents: [], ...enrolledSince(agents, since) };
+    const lines = listOwnLines();
+    return since === undefined ? { ...base, agents, lines } : { ...base, agents: [], ...enrolledSince(agents, since, lines) };
   });
 
   server.handle(setEnrolment, async ({ agentId, enrolled }) => ({
     agent: await setEnrolled(agentId, enrolled),
   }));
+
+  server.handle(setSessionLines, async ({ agentId, compact, now }) => {
+    const row = await withDaemon((client) => readAgent(client, agentId));
+    if (row === null) throw new Error("Paseo doesn't know that session.");
+    if (compact !== null && !row.provider.startsWith("claude")) throw new Error("Smart Compact asks Claude sessions only, so there are no lines to change here.");
+    await setOwnLines(agentId, compact === null ? null : { compact, now: now ?? null }, row.maxTokens, await readSettings());
+    return { own: ownLinesOf(agentId) };
+  });
 
   // The recorder and governor register their timers in this shared lifecycle.
   // Paseo waits for this cleanup before stopping the plugin subprocess.

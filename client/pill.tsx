@@ -55,7 +55,7 @@ function makeIcon(agents: AgentDirectory) {
       return <Icon name={stuck ? "TriangleAlert" : "Pause"} size={props.size} color={stuck ? c.statusDanger : c.statusWarning} />;
     }
     const enrolled = current.compactOn && current.enrolled.has(agentId);
-    const view = pillPresentation(agents.current().get(agentId), enrolled, current.thresholds, current.compactOn);
+    const view = pillPresentation(agentId, agents.current().get(agentId), current);
     const color = view.tone !== "default" ? toneFill(c, view.tone) : enrolled ? c.foreground : c.foregroundMuted;
     return <Ring size={props.size} color={color} fraction={view.fraction} mark={enrolled ? view.mark : null} upper={view.upper} />;
   };
@@ -219,7 +219,7 @@ function makeItemIcon(agentId: string, theme: ComposerPillItemProps["theme"], us
       return <Icon name={stuck ? "TriangleAlert" : "Pause"} size={props.size} color={stuck ? c.statusDanger : c.statusWarning} />;
     }
     const enrolled = current.compactOn && current.enrolled.has(agentId);
-    const view = pillPresentation(usage.get(agentId), enrolled, current.thresholds, current.compactOn);
+    const view = pillPresentation(agentId, usage.get(agentId), current);
     const color = view.tone !== "default" ? toneFill(c, view.tone) : enrolled ? c.foreground : c.foregroundMuted;
     return <Ring size={props.size} color={color} fraction={view.fraction} mark={enrolled ? view.mark : null} upper={view.upper} />;
   };

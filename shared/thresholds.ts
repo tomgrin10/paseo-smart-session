@@ -12,6 +12,8 @@
  * compact long before the ceiling, because the ceiling was never the constraint.
  */
 
+import { DEFAULT_HARD_LIMIT, hardLimitFor } from "./session-lines.mjs";
+
 export type Band = "notice" | "closing" | "compact";
 
 export interface ThresholdProfile {
@@ -63,10 +65,6 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
  */
 export function defaultNowFor(compact: number, fallback: ThresholdProfile): number {
   return Math.min(99, Math.max(fallback.now, compact + (fallback.now - fallback.compact)));
-}
-
-export function profileFor(maxTokens: number, thresholds: Thresholds = DEFAULT_THRESHOLDS): ThresholdProfile {
-  return maxTokens >= thresholds.largeWindowFrom ? thresholds.large : thresholds.small;
 }
 
 /** The highest band a given occupancy has reached, or null for "nothing to say". */
@@ -150,39 +148,18 @@ export function normalizeThresholds(raw: Partial<Thresholds> | undefined): Thres
 }
 
 /**
- * Smart Compact's last-resort line, in percent of the window: past it, a session Smart Session manages is compacted
- * by Smart Session itself when its turn ends, whatever the agent answered (`server/last-resort.ts`).
- *
- * It replaces Claude Code's auto-compact in those sessions (they launch with `DISABLE_AUTO_COMPACT=1`), so it sits
- * above the mid-turn line, where the agent was already asked, and below Claude Code's own block (`hardLimitFor`). A large window keeps more room: its cost is the prefix, not the ceiling.
- */
-export function lastResortLine(thresholds: Thresholds, maxTokens: number, hardLimit = DEFAULT_HARD_LIMIT): number {
-  const profile = profileFor(maxTokens, thresholds);
-  const gap = maxTokens >= thresholds.largeWindowFrom ? LAST_RESORT_GAP.large : LAST_RESORT_GAP.small;
-  return Math.min(hardLimitFor(maxTokens, hardLimit), Math.max(profile.now + 1, Math.min(95, profile.now + gap)));
-}
-
-/**
  * The hard limit, in percent of any window: nothing raises the last-resort line above it, and past it an agent still
  * in a turn is told to end it (`hooks/context-threshold.mjs`), so the compaction can go out before it is full.
+ *
+ * The last-resort line is where Smart Session compacts a session it manages itself when its turn ends, whatever the
+ * agent answered (`server/last-resort.ts`). It replaces Claude Code's auto-compact there (they launch with
+ * `DISABLE_AUTO_COMPACT=1`), so it sits above the mid-turn line, where the agent was already asked, and below Claude
+ * Code's own block. Both are resolved with the other lines in `shared/session-lines.mjs`.
  */
-export const DEFAULT_HARD_LIMIT = 90;
+export { DEFAULT_HARD_LIMIT, hardLimitFor };
 export const HARD_LIMIT_CHOICES = [75, 80, 85, 90, 95] as const;
 export function normalizeHardLimit(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(95, Math.max(50, value))) : DEFAULT_HARD_LIMIT;
-}
-
-/** Points above the mid-turn line: 90% becomes 93% on a small window, 40% becomes 55% on a large one. */
-export const LAST_RESORT_GAP = { small: 3, large: 15 } as const;
-
-/**
- * Claude Code itself refuses a request once the context is within 23,000 tokens of the window: 20,000 it keeps for the
- * reply and 3,000 more (`RESEARCH.md` §3.8). On a 200k window that is 88%, before the default hard limit.
- */
-export const REFUSED_BELOW_WINDOW = 23_000;
-/** The hard limit as it applies to one window: always two points before Claude Code's own block. Mirrored in `server/hooklib/context.mjs`. */
-export function hardLimitFor(maxTokens: number, hardLimit = DEFAULT_HARD_LIMIT): number {
-  return maxTokens > 2 * REFUSED_BELOW_WINDOW ? Math.min(hardLimit, Math.floor(((maxTokens - REFUSED_BELOW_WINDOW) / maxTokens) * 100) - 2) : hardLimit;
 }
 
 /** Why a last-resort compaction runs. The chat card knows one by `LAST_RESORT_REASON`. */

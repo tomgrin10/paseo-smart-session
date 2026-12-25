@@ -13,6 +13,8 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { DEFAULT_HARD_LIMIT, linesFor } from "../../shared/session-lines.mjs";
+import { ownLinesOf } from "./own-lines.mjs";
 import { pluginDir } from "./pointer.mjs";
 import { bridgeCommand, recordedRuntime } from "./runtime.mjs";
 
@@ -57,13 +59,6 @@ export const DEFAULT_SETTINGS = {
 };
 
 /** The plugin's settings are the single source of truth when they exist. */
-/** Mirrors `DEFAULT_HARD_LIMIT` in shared/thresholds.ts (tested). */
-export const DEFAULT_HARD_LIMIT = 90;
-/** Mirrors `hardLimitFor` in shared/thresholds.ts (tested): Claude Code refuses a request 23,000 tokens before the window's end. */
-export function hardLimitFor(maxTokens, hardLimit = DEFAULT_HARD_LIMIT) {
-  return maxTokens > 46_000 ? Math.min(hardLimit, Math.floor(((maxTokens - 23_000) / maxTokens) * 100) - 2) : hardLimit;
-}
-
 /** Whether Smart Session compacts this session itself (`server/last-resort.ts` writes the marker at session open). */
 export function isManaged(agentId = process.env.PASEO_AGENT_ID) {
   return typeof agentId === "string" && agentId !== "" && existsSync(join(pluginDir(), "managed", `${safeId(agentId)}.json`));
@@ -107,10 +102,6 @@ export function withUpperLine(saved, fallback) {
   const migrated = Math.min(99, Math.max(fallback.now, compact + (fallback.now - fallback.compact)));
   const raw = typeof saved?.now === "number" && Number.isFinite(saved.now) ? saved.now : migrated;
   return { ...profile, now: Math.min(99, Math.max(Math.min(99, compact + 1), raw)) };
-}
-
-export function profileFor(maxTokens, thresholds) {
-  return maxTokens >= thresholds.largeWindowFrom ? thresholds.large : thresholds.small;
 }
 
 /**
@@ -269,7 +260,8 @@ export function occupancy(transcriptPath, settings = readSettings()) {
     max,
     model: reading.model,
     pct: Math.floor((reading.used / max) * 100),
-    profile: profileFor(max, settings.thresholds),
+    // This session's own lines when a person set them (`one-place-resolves-the-lines`).
+    profile: linesFor({ thresholds: settings.thresholds, hardLimitPct: settings.hardLimitPct, maxTokens: max, own: ownLinesOf(process.env.PASEO_AGENT_ID) }),
   };
 }
 

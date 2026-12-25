@@ -6,7 +6,8 @@
  */
 
 import { enrolmentKey, type EnrolmentState } from "../shared/governor.ts";
-import type { Thresholds } from "../shared/thresholds";
+import { linesFor, type OwnLines, type SessionLines } from "../shared/session-lines.mjs";
+import { DEFAULT_THRESHOLDS, type Thresholds } from "../shared/thresholds.ts";
 
 /** Who is enrolled, asked by agent id. */
 export interface Enrolled { has(agentId: string): boolean; readonly size: number }
@@ -28,7 +29,16 @@ export interface PillState {
   readonly enrolled: Enrolled;
   /** The compact bands; null until the daemon has answered. */
   readonly thresholds: Thresholds | null;
+  readonly hardLimitPct?: number;
+  /** Lines a person set for one session, by `enrolmentKey`. */
+  readonly own?: Readonly<Record<string, OwnLines>>;
 }
+
+/** One session's lines as every view draws them (`one-place-resolves-the-lines`). */
+export function linesOf(pills: Pick<PillState, "thresholds" | "hardLimitPct" | "own">, agentId: string, maxTokens: number): SessionLines {
+  return linesFor({ thresholds: pills.thresholds ?? DEFAULT_THRESHOLDS, hardLimitPct: pills.hardLimitPct, maxTokens, own: ownOf(pills, agentId) });
+}
+export const ownOf = (pills: Pick<PillState, "own">, agentId: string): OwnLines | null => pills.own?.[enrolmentKey(agentId)] ?? null;
 
 /**
  * Hidden until the daemon says otherwise.
@@ -72,6 +82,13 @@ export function noteEnrolment(agentId: string, enrolled: boolean): void {
   publish({ ...current, enrolled: new EnrolledKeys(next) });
 }
 
+/** One session's own lines after a write, or null for the defaults, without waiting for the next read. */
+export function noteOwnLines(agentId: string, lines: OwnLines | null): void {
+  const { [enrolmentKey(agentId)]: _old, ...rest } = current.own ?? {};
+  version = "";
+  publish({ ...current, own: lines === null ? rest : { ...rest, [enrolmentKey(agentId)]: lines } });
+}
+
 /** The answer's enrolled agents; what this bundle has when the server says nothing changed. */
 function enrolledIn(next: EnrolmentState): Enrolled {
   if (next.enrolled !== undefined) return new EnrolledKeys(next.enrolled);
@@ -99,6 +116,9 @@ export async function refreshPills(fetch: (input: { since: string }) => Promise<
     pillOn: next.showPill,
     enrolled,
     thresholds: next.thresholds ?? current.thresholds,
+    hardLimitPct: next.hardLimitPct,
+    // Sent with the enrolled list; an answer without the list says neither changed.
+    own: next.version !== undefined && next.enrolled === undefined ? current.own : next.lines ?? {},
   });
 }
 

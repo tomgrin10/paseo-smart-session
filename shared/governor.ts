@@ -74,6 +74,8 @@ export const CompactionRequestSchema = z.object({
    * retried like the agent's own. `full` when a turn failed because the conversation is full (`server/full.ts`).
    */
   origin: z.enum(["idle-cache", "last-resort", "full"]).optional(),
+  /** `last-resort`: the line it passed, in percent. Raised above the session since, it is dropped (`LINE_MOVED`). */
+  line: z.number().optional(),
   /** `full` only: the ids of the messages it refused, which Smart Session sends again after the compaction. */
   resend: z.array(z.string()).optional(),
   /** When those went out. */
@@ -96,6 +98,8 @@ export const LEGACY_GONE = "The target session is gone.";
 export const LOST_CAP_MS = 6 * 60 * 60_000;
 
 /** The last resort never queues within this long of the session's previous compaction request. */
+/** On a last-resort row that was dropped because a person raised the session's lines before it went out. */
+export const LINE_MOVED = "Its compact lines were raised first.";
 export const LAST_RESORT_COOLDOWN_MS = 10 * 60_000;
 
 /** Whether the context emptied the way a compaction empties it, not by a few tokens. */
@@ -190,6 +194,7 @@ export function compactionLine(item: CompactionRequest | undefined, now: number)
   if (item.state === "pending" || item.state === "sending") return item.attempt > 0 ? `Interrupted · retry ${item.attempt} sent when idle` : "Queued · sent when this turn ends";
   if (item.state === "failed") return `Failed ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   if (item.state === "cancelled" && item.origin === "idle-cache") return `Skipped · busy or too late · ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
+  if (item.state === "cancelled" && item.error === LINE_MOVED) return `Dropped · its lines were raised · ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   if (item.state === "cancelled") return `Cancelled ${formatRelative(item.settledAt ?? item.createdAt, now)}`;
   // Delivered is not compacted: a /compact can be cancelled or fail (`confirmation`).
   const confirmed = confirmation(item);
@@ -289,7 +294,7 @@ export function retryRequest(item: CompactionRequest, id: string, createdAt: str
     cancelledAt: null,
     cancelCause: null,
     // A last-resort retry is still the last resort: its card and Last compaction say so.
-    ...(item.origin === "last-resort" ? { origin: "last-resort" as const } : {}),
+    ...(item.origin === "last-resort" ? { origin: "last-resort" as const, ...(item.line === undefined ? {} : { line: item.line }) } : {}),
     ...(item.origin === "full" ? { origin: "full" as const, resend: item.resend ?? [] } : {}),
   };
 }
@@ -358,6 +363,8 @@ export const cancelCompaction = defineRpc({
   output: z.object({ ok: z.boolean() }),
 });
 
+export const OwnLinesSchema = z.object({ compact: z.number(), now: z.number().nullable() });
+
 export const AgentEnrolmentSchema = z.object({
   agentId: z.string(),
   enrolled: z.boolean(),
@@ -382,6 +389,9 @@ export const EnrolmentStateSchema = z.object({
   version: z.string().optional(),
   /** The compact bands, so a pill can mark where its session will be asked. Optional for older daemons. */
   thresholds: ThresholdsSchema.optional(),
+  hardLimitPct: z.number().optional(),
+  /** Sessions with lines of their own, by `enrolmentKey`. Sent with the enrolled list, and only then. */
+  lines: z.record(z.string(), OwnLinesSchema).optional(),
 });
 export type EnrolmentState = z.infer<typeof EnrolmentStateSchema>;
 
@@ -399,6 +409,13 @@ export const setEnrolment = defineRpc({
   name: "smart-session.enrolment.set",
   input: z.object({ agentId: z.string(), enrolled: z.boolean() }),
   output: z.object({ agent: AgentEnrolmentSchema }),
+});
+
+/** One session's own compact lines, in percent; `compact` null goes back to the defaults, `now` null follows `compact`. */
+export const setSessionLines = defineRpc({
+  name: "smart-session.lines.set",
+  input: z.object({ agentId: z.string(), compact: z.number().nullable(), now: z.number().nullable().optional() }),
+  output: z.object({ own: OwnLinesSchema.nullable() }),
 });
 
 /**

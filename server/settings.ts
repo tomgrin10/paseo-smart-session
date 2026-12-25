@@ -16,6 +16,7 @@ import { DEFAULT_SHED_THRESHOLDS, normalizeShedThresholds, type ShedThresholds }
 import { DEFAULT_REPORT_SETTINGS, normalizeReportSettings, type ReportSettings } from "../shared/accounts-report.ts";
 import { DEFAULT_IDLE_COMPACT, normalizeIdleCompact, type IdleCompactSettings } from "../shared/idle-compact.ts";
 import { enrolmentKey } from "../shared/governor.ts";
+import type { OwnLines } from "../shared/session-lines.mjs";
 
 export interface Settings {
   /**
@@ -320,10 +321,11 @@ export async function listEnrolment(): Promise<AgentEnrolment[]> {
 }
 
 /** The enrolled agents for a caller that has version `since`: the list only when it changed (`small-replies`). */
-export function enrolledSince(agents: readonly AgentEnrolment[], since: string): { version: string; enrolled?: string[] } {
+export function enrolledSince(agents: readonly AgentEnrolment[], since: string, lines: Record<string, OwnLines> = {}): { version: string; enrolled?: string[]; lines?: Record<string, OwnLines> } {
   const enrolled = agents.filter((agent) => agent.enrolled).map((agent) => enrolmentKey(agent.agentId)).sort();
-  const version = createHash("sha256").update(enrolled.join(" ")).digest("hex").slice(0, 16);
-  return version === since ? { version } : { version, enrolled };
+  const some = Object.keys(lines).length > 0;
+  const version = createHash("sha256").update(enrolled.join(" ") + (some ? JSON.stringify(lines) : "")).digest("hex").slice(0, 16);
+  return version === since ? { version } : { version, enrolled, ...(some ? { lines } : {}) };
 }
 
 /** How many agents the governor would speak to. */
