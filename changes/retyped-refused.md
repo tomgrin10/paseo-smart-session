@@ -1,2 +1,0 @@
-- A message a full conversation refused, that you then typed again yourself, reaches the agent once. Before, both copies were sent after the compaction.
-- A damaged line in one of Smart Session's history files is logged once, not hundreds of times an hour.

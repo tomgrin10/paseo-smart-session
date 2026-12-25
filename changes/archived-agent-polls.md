@@ -1,2 +1,0 @@
-- Archiving an agent while Session Guard holds it ends the hold for good. Smart Session kept trying to write "released" in its chat, every few seconds, and filled Paseo's log with errors.
-- Messages a full conversation had refused are never sent to an agent you archived meanwhile. That could bring it back from the archive.
