@@ -794,6 +794,11 @@
   forgotten. Whatever keeps an agent id and tries again asks this first. Root cause (2026-12-24): the "released" row of
   a hold on an agent archived a minute later was tried every 10 s for ever. Tests by that name in
   `guard-engine.test.ts`, `full.test.ts` and `guard-labels.test.ts`.
+- **Invariant (`pass-costs-the-open-agents`): a guard pass costs what the open agents cost, not every agent there ever
+  was.** It lists only the open statuses (`OPEN_STATUSES`) and reads a closed agent by id, only when a pending hold, an
+  unattended stop or a `background-restart` note is about it. One that can't be read is left as it is until the next
+  pass, never taken as gone. Root cause (2026-12-25): every 15 s it listed them all, megabytes for a handful of open ones. Test
+  hosts filter as Paseo does (`listedBy` in `test-listing.ts`). Tests: `guard-engine.test.ts`.
 - **Invariant (`one-move-per-hold`): one hold moves a session once.** A hold that can end where the session is now
   (`ready`: ZeroSub moved it, or its own account has room) is never asked about again, and after `moved`, `pending` or
   `in_progress` no other target is asked for `IN_FLIGHT_MS`: ZeroSub's state may still name the old account. Resume now

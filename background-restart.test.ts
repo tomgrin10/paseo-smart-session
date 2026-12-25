@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { BACKGROUND_RECENT_MS, BackgroundRestart, backgroundRestartText, WAKE_GAP_MS, WAKES_PER_PASS } from "./server/guard/background-restart.ts";
 import type { Agent } from "./shared/guard/policy.ts";
 import type { GuardClient } from "./server/guard/client.ts";
+import { listedBy } from "./test-listing.ts";
+
+/** The guard hands over only open agents (`pass-costs-the-open-agents`). */
+const OPEN = { filter: { statuses: ["initializing", "idle", "running", "error"] } };
 
 const base = Date.parse("2026-10-06T10:00:00Z");
 
@@ -19,12 +23,13 @@ async function setup(t: { after(fn: () => Promise<void>): void }) {
   const running = new Set<string>(["a"]);
   const sent: { id: string; text: string; messageId: string }[] = [];
   const client = {
+    fetchAgent: async (id: string) => { const agent = agents.find(a => a.id === id); return agent ? { agent: { ...agent } } : null; },
     listProviderSubagents: async (id: string) => ({ subagents: running.has(id) ? [{ status: "running" }] : [{ status: "completed" }] }),
     sendMessage: async (id: string, text: string, options?: { messageId: string }) => { sent.push({ id, text, messageId: options!.messageId }); },
   } as unknown as GuardClient;
   // A new instance per pass, as after a plugin restart: everything it knows is on disk.
   const pass = (daemon: string, held: (id: string) => boolean = () => false) =>
-    new BackgroundRestart(dir, () => clock, line => traces.push(line)).pass(client, agents.map(a => ({ ...a })), daemon, held);
+    new BackgroundRestart(dir, () => clock, line => traces.push(line)).pass(client, agents.filter(listedBy(OPEN)).map(a => ({ ...a })), daemon, held);
   return { agents, running, sent, traces, pass, time: (ms: number) => { clock = ms; } };
 }
 

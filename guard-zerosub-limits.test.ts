@@ -27,6 +27,7 @@ import { moveAskDue, readMoveReply } from "./shared/guard/move-reply.ts";
 import { guardAttentionItems } from "./shared/guard/attention.ts";
 import type { GuardClient } from "./server/guard/client.ts";
 import type { ProcessControl } from "./server/guard/processes.ts";
+import { listedBy } from "./test-listing.ts";
 
 const T0 = Date.parse("2026-11-05T10:00:00Z");
 const MIN = 60_000;
@@ -125,7 +126,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, options: { z
   const log: string[] = [];
   const sent: string[] = [];
   const client: GuardClient = {
-    fetchAgents: async () => ({ entries: [{ agent: structuredClone(agent) }] }),
+    fetchAgents: async options => ({ entries: [agent].filter(listedBy(options)).map(a => ({ agent: structuredClone(a) })) }),
     fetchAgent: async id => (id === agent.id ? { agent: structuredClone(agent) } : null),
     listProviderUsage: async () => paseo(),
     cancelAgent: async () => { log.push("guard:interrupt"); agent.status = "idle"; agent.activeTurn = null; },
