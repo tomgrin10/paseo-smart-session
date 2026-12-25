@@ -6,14 +6,21 @@ What changed in each version of Smart Session, newest first.
 
 When a conversation gets full, Smart Session now frees it and the agent carries on.
 
-- **"Prompt is too long" no longer leaves an agent stuck.** Smart Session compacts the conversation right away and sends the refused messages again, in order and once each. Pictures in them have to be attached again. For Claude and Codex.
-- **New setting: Hard limit**, 90% by default. Past it, a Claude agent is told to end its turn and is then compacted, even if it had put that off. On a 200k window it acts at 86% at most.
-- **The chat tells you when that didn't work.** If you then compact it yourself, the refused messages are sent again. It also says when a compaction an agent asked for was dropped.
-- Haiku 5 counts as a 1M window from its first turn, so it's no longer asked to compact far too early.
-- A compaction Smart Session started by itself is now titled "Automatic compaction" in the chat.
-- When an agent runs `claude -p` itself, Smart Session no longer mistakes that Claude for the agent: it isn't asked to compact, and it keeps Claude Code's own auto-compact.
-- Session Guard moves an agent at its limit once, to the account with the most room. With three or more accounts it could move it twice.
+- **"Prompt is too long" no longer leaves an agent stuck.** Smart Session compacts the conversation and sends the refused messages again, once each. Pictures in them have to be attached again. For Claude and Codex.
+- **New setting: Hard limit**, 90% by default (86% at most on a 200k window). Past it, a Claude agent is told to end its turn and is then compacted.
+- If the compaction fails, the chat says so. Compact it yourself and the refused messages are sent again.
+- Session Guard moves an agent at its limit once, not twice, to the account with the most room.
+- Fixes: Haiku 5 counts as a 1M window from its first turn, and a `claude -p` that an agent runs is no longer mistaken for the agent.
+
+<details><summary>Smaller changes in 3.11.0</summary>
+
+- The hard limit also applies when the agent had put the compaction off.
+- The chat says when a compaction an agent asked for was dropped.
+- A compaction Smart Session started by itself is titled "Automatic compaction" in the chat.
+- A `claude -p` that an agent runs isn't asked to compact, and it keeps Claude Code's own auto-compact.
 - Archiving an agent while Session Guard holds it ends the hold for good, instead of filling Paseo's log with errors.
+
+</details>
 
 ## 3.10.6 (2026-12-24)
 
