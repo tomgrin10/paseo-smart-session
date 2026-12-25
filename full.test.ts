@@ -397,6 +397,54 @@ test("after a failure and a working /compact, a message its author sent again is
   assert.deepEqual(again(w.sent, row!.id), REFUSED.slice(1));
 });
 
+// `a-refused-message-reaches-once` (2026-12-25): somebody types a refused message again before the conversation is freed.
+for (const how of ["ours", "theirs"] as const) test(`a-refused-message-reaches-once: typed again while the conversation is still full, it goes out once (${how === "ours" ? "our" : "somebody's"} /compact works)`, async () => {
+  const w = paseo({ compact: how === "ours" ? "works" : "fails" });
+  w.fill();
+  if (how === "ours") w.receive("Add the night boat.", "m1-by-hand");
+  const row = await w.recover();
+  for (let i = 0; i < 3; i++) await w.tick();
+  if (how === "theirs") {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    w.receive("Add the night boat.", "m1-by-hand");
+    w.world.compact = "works";
+    w.receive("/compact", "theirs");
+    for (let i = 0; i < 3; i++) await w.tick();
+  }
+  assert.deepEqual(again(w.sent, row!.id), REFUSED);
+  assert.deepEqual(notices.filter((notice) => /could not be sent again/.test(notice.text)), []);
+});
+test("a-refused-message-reaches-once: typed again after the compaction, before ours went out", async () => {
+  const w = paseo();
+  w.fill();
+  const row = await w.recover();
+  await w.tick(); // The /compact.
+  w.world.refuseSends = true;
+  await w.tick(); // Compacted; the messages could not go out yet.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  w.receive("Add the night boat.", "m1-by-hand");
+  w.receive("And the winter hours.", "other-agent", "agent-winter");
+  w.world.refuseSends = false;
+  for (let i = 0; i < 2; i++) await w.tick();
+  assert.deepEqual(again(w.sent, row!.id), REFUSED.slice(1), "the same words from somebody else are another message");
+  assert.deepEqual(stashes(), []);
+});
+test("a-refused-message-reaches-once: a row from before, that kept both, sends one and says nothing is lost", async () => {
+  const w = paseo({ compact: "fails" });
+  w.fill();
+  const row = await w.recover();
+  for (let i = 0; i < 3; i++) await w.tick();
+  const twice = [{ id: "m1", text: "Add the night boat.", from: null, fromServer: null, images: 0 }, { id: "m1-by-hand", text: "Add the night boat.", from: null, fromServer: null, images: 0 }];
+  writeFileSync(join(data, "resend", `${row!.id}.json`), JSON.stringify(twice));
+  await queue.update(row!.id, { resend: ["m1", "m1-by-hand"] });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  w.world.compact = "works";
+  w.receive("/compact", "theirs");
+  for (let i = 0; i < 3; i++) await w.tick();
+  assert.deepEqual(again(w.sent, row!.id).filter((m) => m.text === "Add the night boat.").map((m) => m.id), ["m1"]);
+  assert.deepEqual(notices.filter((notice) => /could not be sent again/.test(notice.text)), []);
+});
+
 /** Root cause (2026-12-23, seen with Follow-up beside it): the messages came while the failing /compact was still being judged, so its row owed none. */
 for (const limit of [false, true]) test(`messages refused after ours went out are sent again too, once somebody's /compact works${limit ? " (past the hourly limit)" : ""}`, async () => {
   const w = paseo({ compact: "fails" });
@@ -615,6 +663,8 @@ test("what a timeline owes", () => {
   assert.deepEqual(left([user("a", "1"), error, user("b", "2"), done, said("ok"), user("a (picture gone)", again)]), [], "we did");
   assert.deepEqual(ids([user("a", "1"), error, user("b", "2"), done, error]), [true, false, ["1", "2"]], "a compaction with the error right behind it failed");
   assert.deepEqual(ids([user("a", "1"), error, user("/compact", "2"), done, user("a", again), error]), [true, false, ["1"]], "refused again: still its first id");
+  assert.deepEqual(ids([user("a", "1"), error, user("b", "2"), error, user("a", "3"), error]), [true, false, ["1", "2"]], "typed again: once, in its first place");
+  assert.deepEqual(ids([user("", "1", [{}]), error, user("", "2", [{}]), error]), [true, false, ["1", "2"]], "two pictures without words are two messages");
   const [picture] = planFull([user("See this", "1", [{}]), error]).refused;
   assert.match(resentText(picture!), /^See this\n\n\(An image came with this message/);
 });

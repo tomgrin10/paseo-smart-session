@@ -174,6 +174,8 @@ interface ParsedFile {
 }
 
 const parsedFiles = new Map<string, ParsedFile>();
+/** Torn lines already said, per file: every view reads these files, and a torn line stays (2026-12-25: 700 lines an hour). */
+const toldSkipped = new Map<string, number>();
 /** One refresh per file at a time, so two readers never append the same tail twice. */
 const refreshing = new Map<string, Promise<ParsedFile>>();
 
@@ -286,7 +288,6 @@ async function readLogTimed<T>(kind: LogKind, sinceMs: number | null): Promise<{
 
   const rows: T[] = [];
   const times: number[] = [];
-  let skipped = 0;
   for (const name of names) {
     let read: Awaited<ReturnType<typeof refreshFile>>;
     try {
@@ -300,18 +301,18 @@ async function readLogTimed<T>(kind: LogKind, sinceMs: number | null): Promise<{
       rows.push(file.rows[i] as T);
       times.push(file.times[i]!);
     }
-    skipped += file.skipped;
+    if (file.skipped !== (toldSkipped.get(name) ?? 0)) {
+      toldSkipped.set(name, file.skipped);
+      if (file.skipped > 0) console.error(`[smart-session] skipped ${file.skipped} unparseable line(s) in ${name}`);
+    }
     if (tail !== "") {
       try {
         const row = JSON.parse(tail) as T;
         rows.push(row);
         times.push(rowTime(row));
-      } catch {
-        skipped += 1;
-      }
+      } catch { /* A write in progress. */ }
     }
   }
-  if (skipped > 0) console.error(`[smart-session] skipped ${skipped} unparseable line(s)`);
   forgetIdleFiles(Date.now());
   return { rows, times };
 }
@@ -388,5 +389,6 @@ export async function freshestUsage(): Promise<UsageSample | null> {
 export function clearCaches(): void {
   newestCache = null;
   parsedFiles.clear();
+  toldSkipped.clear();
   latestAccepted = null;
 }

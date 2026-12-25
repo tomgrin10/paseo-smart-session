@@ -92,6 +92,11 @@ function messageOf(item: NonNullable<TimelineEntry["item"]>): Refused | null {
   return { id: item.callId.slice(AGENT_MESSAGE.length).replace(RESENT, ""), text: (sent.text ?? "").replace(ENVELOPE, ""), from: sent.sender?.id ?? null, fromServer: sent.sender?.serverId ?? null, images: 0 };
 }
 
+/** The same words from the same author: a message typed again, not another one. Two pictures without words are two messages. */
+export const sameMessage = (a: Refused, b: Refused): boolean => a.id === b.id || (a.text.trim() !== "" && a.text.trim() === b.text.trim() && a.from === b.from && a.fromServer === b.fromServer);
+/** Each message once, in its first place (`a-refused-message-reaches-once`). */
+export const eachOnce = (messages: readonly Refused[]): Refused[] => messages.filter((one, i) => messages.findIndex((other) => sameMessage(other, one)) === i);
+
 const isCompact = (text: string) => /^\/compact\b/.test(text.trimStart());
 
 const COMPACT_ANSWER = /^\W*(?:compaction (?:canceled|cancelled|failed|error)|(?:error during )?compaction (?:failed|error)|error during compaction|failed to compact|not enough messages to compact)/i;
@@ -149,6 +154,12 @@ export function freedSince(entries: readonly TimelineEntry[], since: number): Fr
   return freed;
 }
 
+/** What was written to the agent after `since`. */
+export const writtenSince = (entries: readonly TimelineEntry[], since: number): Refused[] => entries.flatMap(({ item, timestamp }) => {
+  const message = item === undefined || timestamp === undefined || !(Date.parse(timestamp) > since) ? null : messageOf(item);
+  return message === null ? [] : [message];
+});
+
 /** Reads what a full conversation owes from the end of its timeline. `since`: messages left behind before it are history. */
 export function planFull(entries: readonly TimelineEntry[], since = 0): FullPlan {
   let full = false;
@@ -192,8 +203,7 @@ export function planFull(entries: readonly TimelineEntry[], since = 0): FullPlan
       asked = false;
       at = timestamp ?? at;
       if (working) interrupted = true;
-      const known = new Set(refused.map((old) => old.id));
-      refused = [...refused, ...waiting.filter((one) => !known.has(one.id))];
+      refused = eachOnce([...refused, ...waiting]);
       waiting = [];
       working = false;
       continue;

@@ -104,3 +104,25 @@ test("segmenting the same readings twice gives the same blocks", () => {
 });
 
 process.on("exit", () => void rm(home, { recursive: true, force: true }));
+
+test("a torn line in the middle of a file is said once per file, not on every read, and a write in progress never", async (t) => {
+  const paths = ["usage", "context"].map((kind) => join(dir, `${kind}-2026-12.jsonl`));
+  t.after(async () => { for (const path of paths) await rm(path, { force: true }); });
+  clearCaches();
+  const said: string[] = [];
+  t.mock.method(console, "error", (text: string) => { said.push(text); });
+  const line = `${JSON.stringify(sample("2026-12-01T10:00:00.000Z", 1))}\n`;
+  for (const path of paths) await writeFile(path, `${line}${"\0".repeat(20)}torn\n${line}`);
+  for (let i = 0; i < 3; i++) { assert.equal((await readUsage()).length, 2); await readContext(); }
+  assert.equal(said.length, 2);
+  assert.match(said[0]!, /skipped 1 unparseable line\(s\) in usage-2026-12\.jsonl/);
+  assert.match(said[1]!, /in context-2026-12\.jsonl/);
+  await appendFile(paths[0]!, line.slice(0, 10));
+  await readUsage();
+  assert.equal(said.length, 2, "half a line is a write in progress");
+  await appendFile(paths[0]!, `\n${line}`);
+  assert.equal((await readUsage()).length, 3);
+  await readUsage();
+  assert.equal(said.length, 3, "one more torn line is news");
+  assert.match(said[2]!, /skipped 2 unparseable/);
+});
