@@ -1,22 +1,23 @@
 import { createElement, Fragment, useEffect, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useRpc, type PluginButtonContentProps, type PluginClientContext } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 
 import { formatClock, formatCompactTokens, formatDuration, formatRelative } from "../shared/format";
-import { linesSummary, outlookSentence } from "../shared/compact-lines";
+import { linesSentence, linesSummary, outlookSentence } from "../shared/compact-lines";
 import { contextOutlook } from "../shared/forecast";
-import { compactionLine, listCompactions, setEnrolment } from "../shared/governor";
+import { compactionLine, listCompactions, setEnrolment, setSessionLines } from "../shared/governor";
 import { cancelResumeRpc, dismissPauseRpc, resumeNowRpc, setProtectionRpc, statusRpc } from "../shared/guard/contracts";
 import { PAUSE_ACTIONS, THEN, THERE, actionNote, governorNotice, heldOn, heldUntil, heldWhere, heldWork, pausePresentation } from "../shared/guard/presentation";
 import { contextStatus, getSettings } from "../shared/smart-session";
-import { profileFor } from "../shared/thresholds";
+import { linesFor, ownLinesProblem } from "../shared/session-lines.mjs";
+import { DEFAULT_THRESHOLDS } from "../shared/thresholds";
 import type { UsageReader } from "./agents";
 import { Meter, Ring, toneFill } from "./charts";
 import { governedPause, guardSnapshot, publishGuard, resumeMoment, sessionProtection, subscribeGuard } from "./guard/status";
 import { Button, Switch, TextLink, errorText, text, useNow } from "./kit";
-import { noteEnrolment, pillSnapshot, subscribePills } from "./pill-store";
+import { linesOf, noteEnrolment, noteOwnLines, ownOf, pillSnapshot, subscribePills } from "./pill-store";
 import { tabular, toneColor } from "./theme";
 import { SETTINGS_SCREEN } from "./screens";
 import { hasSubscriptions, subscribeSubscriptions, subscriptionsSnapshot } from "./subscriptions";
@@ -45,13 +46,16 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
     const readContext = useRpc(contextStatus);
     const readCompactions = useRpc(listCompactions);
     const writeEnrolment = useRpc(setEnrolment);
+    const writeLines = useRpc(setSessionLines);
     const readGuard = useRpc(statusRpc);
     const writeProtection = useRpc(setProtectionRpc);
     const cancelResume = useRpc(cancelResumeRpc);
     const resumeNow = useRpc(resumeNowRpc);
     const dismissPause = useRpc(dismissPauseRpc);
-    const [saving, setSaving] = useState<"compact" | "protect" | "release" | "resume" | "dismiss" | null>(null);
+    const [saving, setSaving] = useState<"compact" | "lines" | "protect" | "release" | "resume" | "dismiss" | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
+    /** The two lines while they are being changed; `now` null follows the first. */
+    const [draft, setDraft] = useState<{ compact: string; now: string | null } | null>(null);
     const detail = useQuery({ queryKey: ["smart-session", "context", agentId], queryFn: () => readContext({ agentId }), refetchInterval: 30_000 });
     const readSettings = useRpc(getSettings);
     // Shared with the overview's query: one read serves both.
@@ -68,7 +72,7 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
     const pause = governedPause(guard, agentId);
     const protection = sessionProtection(guard, agentId);
 
-    async function run(kind: "compact" | "protect" | "release" | "resume" | "dismiss", work: () => Promise<void>) {
+    async function run(kind: "compact" | "lines" | "protect" | "release" | "resume" | "dismiss", work: () => Promise<void>) {
       setSaving(kind); setProblem(null);
       try {
         await work();
@@ -107,17 +111,15 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
 
     const head = (() => {
       if (used === null || max === null) return null;
-      const profile = profileFor(max, pills.thresholds ?? undefined);
-      const compactAtPct = row?.compactAtPct ?? profile.compact;
-      const nowAtPct = row?.compactNowAtPct ?? profile.now;
+      const { compact: compactAtPct, now: nowAtPct } = linesOf(pills, agentId, max);
       return { compactAtPct, nowAtPct, outlook: contextOutlook({ usedTokens: used, maxTokens: max, compactAtPct, compactNowAtPct: nowAtPct, growthTokensPerHour: row?.growthTokensPerHour ?? null }) };
     })();
     const sentence = head === null
       ? { line: "No context reading yet. A session reports one after its first turn.", tone: "default" as const }
       : outlookSentence(head.outlook, { enrolled, compactOn, growthPerHour: row?.growthTokensPerHour ?? null });
-    // An idle-cache compaction that was never sent (the session got busy first) is not a compaction: the one before it
+    // One Smart Session queued and never sent (the session got busy first, or its lines were raised) is not a compaction: the one before it
     // stays the last one.
-    const latest = compactions.data?.items.find((item) => !(item.origin === "idle-cache" && item.state === "cancelled"));
+    const latest = compactions.data?.items.find((item) => !((item.origin === "idle-cache" || item.origin === "last-resort") && item.state === "cancelled"));
     const state = row?.stateWrittenAt ?? null;
     const facts: [string, string][] = [
       ["Task state", state === null ? (row === undefined ? "…" : "Not written yet") : `Saved ${formatRelative(state, now)}`],
@@ -222,6 +224,60 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
       </View>;
     })();
 
+    // Smart Compact's two lines for this session, changed here for this one alone. Its hooks are Claude Code's, so a
+    // session of another provider is never asked.
+    const asksHere = row === undefined || row.provider.startsWith("claude");
+    const lines = max === null ? null : linesOf(pills, agentId, max);
+    const compactMeta = !enrolled ? "Never asked to compact. The agent can still request it."
+      : !asksHere ? "Asks Claude sessions only. This agent can still request it."
+        : lines === null ? "Asked at the end of a turn, then mid-turn." : linesSentence(lines, row?.managed === true);
+    const linesPart = (() => {
+      if (!enrolled || !asksHere || lines === null || max === null) return null;
+      const own = ownOf(pills, agentId);
+      const settled = { thresholds: pills.thresholds ?? DEFAULT_THRESHOLDS, hardLimitPct: pills.hardLimitPct, maxTokens: max };
+      const defaults = linesFor(settled);
+      const save = (next: { compact: number; now: number | null } | null) => run("lines", async () => {
+        const saved = await writeLines({ agentId, compact: next?.compact ?? null, now: next?.now ?? null });
+        noteOwnLines(agentId, saved.own);
+        setDraft(null);
+        void detail.refetch();
+      });
+      const source = <View style={{ flexDirection: "row", alignItems: "center", columnGap: 12, flexWrap: "wrap" }}>
+        <Text style={t.small}>{own === null ? "Your default" : "Changed for this session"}</Text>
+        {draft !== null ? null : <TextLink theme={theme} compact={compact} icon="Pencil" label="Change" onPress={() => { setProblem(null); setDraft({ compact: String(lines.compact), now: own?.now == null ? null : String(lines.now) }); }} />}
+        {own === null || draft !== null ? null : <TextLink theme={theme} compact={compact} icon="RotateCcw" label="Use default" onPress={() => void save(null)} />}
+      </View>;
+      if (draft === null) return { source, editor: null };
+      const number = (value: string) => (/^\d{1,2}$/.test(value.trim()) ? Number(value) : Number.NaN);
+      const wanted = { compact: number(draft.compact), now: draft.now === null ? null : number(draft.now) };
+      const wrong = ownLinesProblem(wanted, lines.hard);
+      // The mid-turn line as it will be: it moves along until it is typed over.
+      const follows = ownLinesProblem({ compact: wanted.compact }, lines.hard) !== null ? "" : String(linesFor({ ...settled, own: { compact: wanted.compact, now: null } }).now);
+      const asDefault = wanted.compact === defaults.compact && (wanted.now === null || wanted.now === defaults.now);
+      const submit = () => { if (wrong === null && saving === null) void save(asDefault ? null : wanted); };
+      const field = (label: string, value: string, onChangeText: (value: string) => void) => <View style={{ flex: 1, gap: 4 }}>
+        <Text style={t.small}>{label}</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <TextInput value={value} onChangeText={onChangeText} onSubmitEditing={submit} keyboardType="number-pad" inputMode="numeric" maxLength={2} selectTextOnFocus editable={saving === null} accessibilityLabel={`${label}, percent`}
+            style={{ flex: 1, minWidth: 0, height: compact ? 44 : 32, paddingHorizontal: 10, paddingVertical: 0, borderRadius: 6, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: compact ? 16 : 13, ...tabular }} />
+          <Text style={t.meta}>%</Text>
+        </View>
+      </View>;
+      return { source, editor: <View style={{ gap: 8 }}>
+        <View style={{ flexDirection: "row", gap: 12 }}>
+          {field("End of turn", draft.compact, (value) => setDraft({ ...draft, compact: value }))}
+          {field("Mid-turn", draft.now ?? follows, (value) => setDraft({ ...draft, now: value }))}
+        </View>
+        <Text accessibilityRole={wrong === null ? undefined : "alert"} style={{ ...t.small, color: wrong === null ? c.foregroundMuted : c.statusDanger }}>
+          {wrong ?? (draft.now === null ? "Mid-turn moves along until you change it. Only this session." : "Only this session.")}
+        </Text>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <Button theme={theme} small compact={compact} kind="primary" title={saving === "lines" ? "Saving…" : "Save"} disabled={wrong !== null || saving !== null} onPress={submit} />
+          <Button theme={theme} small compact={compact} kind="ghost" title="Cancel" disabled={saving !== null} onPress={() => { setDraft(null); setProblem(null); }} />
+        </View>
+      </View> };
+    })();
+
     return <Canvas contentStyle={OWN_PADDING}><View style={{ width: compact ? "100%" : 340, padding: compact ? 16 : 14, paddingTop: compact ? 4 : 14, gap: 12 }}>
       {pausePart}
       <View style={[{ gap: 12 }, pausePart === null ? null : part]}>
@@ -249,12 +305,16 @@ export function makeContextPopover(client: PluginClientContext, agents: UsageRea
         </View>)}
       </View>}
       <View style={{ ...part, gap: 12 }}>
-        {compactOn ? <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={t.label}>Smart Compact</Text>
-            <Text style={t.meta}>{enrolled ? "Asked at the end of a turn, then mid-turn. Never forced." : "Never asked to compact. The agent can still request it."}</Text>
+        {compactOn ? <View style={{ gap: compact ? 0 : 4 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={t.label}>Smart Compact</Text>
+              <Text style={t.meta}>{compactMeta}</Text>
+            </View>
+            <Switch theme={theme} label="Smart Compact for this session" hideLabel value={enrolled} disabled={saving !== null} compact={compact} onChange={(next) => void toggleCompact(next)} />
           </View>
-          <Switch theme={theme} label="Smart Compact for this session" hideLabel value={enrolled} disabled={saving !== null} compact={compact} onChange={(next) => void toggleCompact(next)} />
+          {linesPart?.source ?? null}
+          {linesPart?.editor ?? null}
         </View> : <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Icon name="FoldVertical" size={13} color={c.foregroundMuted} />
           <Text style={{ ...t.meta, flex: 1 }}>Smart Compact is off on this host</Text>

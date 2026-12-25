@@ -165,6 +165,12 @@ export const ContextStatusSchema = z.object({
   projectedNowAt: z.string().nullable().optional(),
   /** When this agent's task state file was last written; null when it has none. */
   stateWrittenAt: z.string().nullable().optional(),
+  /** Smart Session compacts it itself past `lastResortPct`: it runs without Claude Code's auto-compact. */
+  managed: z.boolean().optional(),
+  lastResortPct: z.number().optional(),
+  hardLimitPct: z.number().optional(),
+  /** The lines a person set for this session; null on the defaults. */
+  ownLines: z.object({ compact: z.number(), now: z.number().nullable() }).nullable().optional(),
 });
 
 /** Context occupancy for one agent, or all of them. */

@@ -481,6 +481,15 @@
   (`server/daemon.ts` `clientOptions`). A missing agent looks like one a restart closed, so nothing errors: requests wait
   `LOST_CAP_MS`, and the last resort and Session Guard skip it. For such an agent the listing's `project` is null; read
   only `entries[].agent`. Root cause it fixes (2026-12-23) is at the code. Test: `daemon-connection.test.ts`.
+- **Invariant (`one-place-resolves-the-lines`): a session's end-of-turn, mid-turn and last-resort lines and its hard
+  limit come from `linesFor` (`shared/session-lines.mjs`), for everyone.** Plain JavaScript, because the hooks run it as
+  it is; the server and the client import the same file. One session can have its own lines (the pop-up's Change, or
+  `context_status` with `compact_at`): `session-lines.json`, by agent id, read through `server/hooklib/own-lines.mjs`.
+  A reader that goes to `thresholds` instead still asks, or compacts, at the defaults. When they change, the ask ledger
+  is dropped (`setOwnLines`), a last-resort row queued for a lower line is cancelled by the tick (`LINE_MOVED`; the
+  agent's own request isn't), and the last resort waits for a turn end after the change, so a session lowered below
+  where it is gets asked first. Entries of deleted agents go after two looks a day apart (`sweepSessionLines`).
+  "Compact before the prompt cache expires" has its own size setting and no line. Test: `session-lines.test.ts`.
 - **Invariant (`smart-session-owns-compaction`): a managed session's compactions are all Smart Session's, and none is
   ever lost to a restart.** Tom (2026-12-16): "I want compacting to be managed by smart compact completely"; Claude
   Code's auto-compact is mechanical, Smart Compact's has the agent compacting with its context and its timing.

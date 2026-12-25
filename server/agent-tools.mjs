@@ -161,17 +161,35 @@ export function agentTools(context) {
   const TOOLS = {
     context_status: {
       description:
-        "How full this session's context window is right now, how fast it is filling, and when it will reach the point where quality starts to suffer. Call this when you are deep into a long task, before starting a large new step, or whenever you are deciding whether to keep going or checkpoint.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      async run() {
-        const agentId = requireAgent();
+        "How full this session's context window is right now, how fast it is filling, and when it will reach the point where quality starts to suffer. Call this when you are deep into a long task, before starting a large new step, or whenever you are deciding whether to keep going or checkpoint. With compact_at it first changes where one session is asked to compact: only when the user asks.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          compact_at: { type: "number", description: "Percent of the window for the end-of-turn line; 0 goes back to the default." },
+          mid_turn_at: { type: "number", description: "Percent for the mid-turn line. Omit: it keeps its distance above compact_at." },
+          agent_id: { type: "string", description: "Another session, when the user means that one." },
+        },
+        additionalProperties: false,
+      },
+      async run(args = {}) {
+        const agentId = typeof args.agent_id === "string" && args.agent_id.trim() !== "" ? args.agent_id.trim() : requireAgent();
+        const other = agentId !== AGENT_ID;
+        let saved = "";
+        if (args.compact_at !== undefined) {
+          try {
+            const { own } = await callPlugin("smart-session.lines.set", { agentId, compact: args.compact_at === 0 ? null : args.compact_at, now: args.mid_turn_at ?? null });
+            saved = own === null ? "Saved: back on the default lines.\n" : "Saved for that one session, until it is changed back.\n";
+          } catch (error) {
+            return `Not changed: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        } else if (args.mid_turn_at !== undefined) return "Not changed: give compact_at too.";
         const result = await callPlugin("smart-session.context", { agentId });
         const mine = result.agents?.[0];
         if (mine === undefined) {
-          return "No context reading for this session yet — it reports one after its first completed turn.";
+          return `${saved}No context reading for this session yet — it reports one after its first completed turn.`;
         }
         const lines = [
-          `Context holds ${mine.usedTokens.toLocaleString()} tokens (${mine.usedPct}% of a ${mine.maxTokens.toLocaleString()}-token window). Worth compacting from ${mine.compactAtPct}% (${Math.round(
+          `${saved}Context holds ${mine.usedTokens.toLocaleString()} tokens (${mine.usedPct}% of a ${mine.maxTokens.toLocaleString()}-token window). Worth compacting from ${mine.compactAtPct}% (${Math.round(
             (mine.compactAtPct / 100) * mine.maxTokens,
           ).toLocaleString()} tokens).`,
         ];
@@ -181,9 +199,11 @@ export function agentTools(context) {
         const upper = typeof mine.compactNowAtPct === "number" ? mine.compactNowAtPct : null;
         if (upper !== null) {
           lines.push(
-            `Its upper line is ${upper}% (${Math.round((upper / 100) * mine.maxTokens).toLocaleString()} tokens): past that, Smart Compact asks right away, mid-turn, and you should not start new work before compacting.`,
+            // Another session's lines are news for the person, not something this one should act on.
+            other ? `Its upper line is ${upper}%: past that it is asked mid-turn.` : `Its upper line is ${upper}% (${Math.round((upper / 100) * mine.maxTokens).toLocaleString()} tokens): past that, Smart Compact asks right away, mid-turn, and you should not start new work before compacting.`,
           );
         }
+        if (other) return lines.join("\n");
         if (upper !== null && mine.usedPct >= upper) {
           lines.push(
             "You are past the upper line. Finish only the step you are on, call checkpoint, call request_compaction with continue_after_compaction true, and end your turn.",

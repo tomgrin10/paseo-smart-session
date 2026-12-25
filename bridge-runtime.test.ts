@@ -42,7 +42,7 @@ function desktopBox() {
   // What an npm install ships of the agent-facing scripts; no node_modules, so plain node can't find the client.
   const install = join(home, "plugins", "smart-session", "i1", "node_modules", "paseo-smart-session");
   mkdirSync(join(install, "server"), { recursive: true });
-  for (const name of ["mcp.mjs", "hooks", "server/daemon-password.mjs", "server/agent-tools.mjs", "server/hooklib"]) cpSync(join(REPO, name), join(install, name), { recursive: true });
+  for (const name of ["mcp.mjs", "hooks", "server/daemon-password.mjs", "server/agent-tools.mjs", "server/hooklib", "shared/session-lines.mjs"]) cpSync(join(REPO, name), join(install, name), { recursive: true });
   writeFileSync(join(install, "package.json"), JSON.stringify({ name: "paseo-smart-session", type: "module" }));
 
   const app = join(root, "it's Paseo.app", "Contents");

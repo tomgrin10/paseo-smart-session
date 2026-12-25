@@ -24,6 +24,7 @@ import { placementKey } from "../shared/account-log.ts";
 import { observeFull } from "./full.ts";
 import { queueLastResort } from "./last-resort.ts";
 import { heldAgents } from "./idle-compact.ts";
+import { sweepSessionLines } from "./session-lines.ts";
 import { readSettings } from "./settings.ts";
 import { silentJobs } from "./silent-jobs.ts";
 import { SILENT_TAIL } from "../shared/silent-jobs.ts";
@@ -251,6 +252,7 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
     try { contextHub.publish(agents, at); } catch (error) { console.error("[smart-session] context push failed", String(error)); }
     // Smart Compact's last resort reads this same listing: no daemon read of its own (`server/last-resort.ts`).
     await queueLastResort(agents).catch((error) => console.error("[smart-session] last resort failed", String(error)));
+    await sweepSessionLines(client).catch((error) => console.error("[smart-session] could not look for deleted agents' lines", String(error)));
     // A full conversation whose failed turn was missed: a reload, or a hold that ended since (`server/full.ts`).
     await observeFull(client, agents).catch((error) => console.error("[smart-session] could not look for full conversations", String(error)));
     const moves = await logAccountUse(snapshot, agents).catch((error) => { console.error("[smart-session] could not log account use", String(error)); return []; });

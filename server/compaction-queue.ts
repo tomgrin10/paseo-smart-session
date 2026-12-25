@@ -111,6 +111,8 @@ export const queue = {
     /** `idle-cache` for "Compact before the prompt cache expires"; absent for an agent's own request. */
     origin?: "idle-cache" | "last-resort" | "full";
     resend?: readonly string[];
+    /** The last-resort line it was queued for. */
+    line?: number;
   }): Promise<{ request: CompactionRequest; joined: boolean }> =>
     serialize(async () => {
       const items = await readAll();
@@ -159,6 +161,7 @@ export const queue = {
         cancelCause: null,
         ...(input.origin === undefined ? {} : { origin: input.origin }),
         ...(input.resend === undefined ? {} : { resend: [...input.resend] }),
+        ...(input.line === undefined ? {} : { line: input.line }),
       };
       items.push(request);
       await writeAll(items);

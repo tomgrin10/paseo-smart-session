@@ -1,0 +1,3 @@
+- New: change when Smart Compact asks one session. Open the context pill, press Change and enter a percentage, 60 for example; the later lines move along. "Use default" goes back.
+- You can also ask an agent to change it, for itself or for another session.
+- The pill's pop-up now says at which percentage Smart Session compacts a session by itself. It used to say "Never forced".

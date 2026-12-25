@@ -5,13 +5,15 @@
 import { formatClock } from "../shared/format.ts";
 import { contextOutlook } from "../shared/forecast.ts";
 import { pausePill } from "../shared/guard/presentation.ts";
-import { profileFor, type Thresholds } from "../shared/thresholds.ts";
 import type { DirectoryAgent } from "./agents.ts";
 import { pillPause, sessionProtection, type GuardStatus } from "./guard/status.ts";
-import type { PillState } from "./pill-store.ts";
+import { linesOf, type PillState } from "./pill-store.ts";
+
+type LinesPills = Pick<PillState, "enrolled" | "thresholds" | "hardLimitPct" | "own" | "compactOn">;
 
 /** Everything the ring shows about one agent's context, for the icon, label and title. */
-export function pillPresentation(agent: Pick<DirectoryAgent, "usedTokens" | "maxTokens"> | undefined, enrolled: boolean, thresholds: Thresholds | null, compactOn = true) {
+export function pillPresentation(agentId: string, agent: Pick<DirectoryAgent, "usedTokens" | "maxTokens"> | undefined, pills: LinesPills) {
+  const { compactOn } = pills, enrolled = pills.enrolled.has(agentId);
   const known = agent !== undefined && agent.usedTokens !== null && agent.maxTokens !== null;
   const compactWords = !compactOn ? "Smart Compact off" : enrolled ? null : "Smart Compact off for this session";
   if (!known) {
@@ -21,7 +23,7 @@ export function pillPresentation(agent: Pick<DirectoryAgent, "usedTokens" | "max
       fraction: 0, mark: null as number | null, upper: null as number | null, tone: "default" as const, pct: null as number | null,
     };
   }
-  const profile = profileFor(agent.maxTokens!, thresholds ?? undefined);
+  const profile = linesOf(pills, agentId, agent.maxTokens!);
   const outlook = contextOutlook({ usedTokens: agent.usedTokens!, maxTokens: agent.maxTokens!, compactAtPct: profile.compact, compactNowAtPct: profile.now });
   const pct = Math.round(outlook.pct);
   // Short on purpose: the phone sheet uses the title as its one-line header.
@@ -47,13 +49,13 @@ export function pillVisible(agentId: string, pills: Pick<PillState, "compactOn" 
 }
 
 /** The pill's label and title: the pause when there is one, else the context. */
-export function describePill(agentId: string, agent: Pick<DirectoryAgent, "usedTokens" | "maxTokens"> | undefined, pills: Pick<PillState, "enrolled" | "thresholds" | "compactOn">, status: GuardStatus | null, now = Date.now()) {
+export function describePill(agentId: string, agent: Pick<DirectoryAgent, "usedTokens" | "maxTokens"> | undefined, pills: LinesPills, status: GuardStatus | null, now = Date.now()) {
   const pause = pillPause(status, agentId);
   if (pause !== undefined && status !== null) {
     const view = pausePill(pause, status.policy, now, (iso) => formatClock(iso));
     return { label: view.label, title: view.title };
   }
-  const view = pillPresentation(agent, pills.enrolled.has(agentId), pills.thresholds, pills.compactOn);
+  const view = pillPresentation(agentId, agent, pills);
   const protection = sessionProtection(status, agentId);
   // Only the exception earns words: a protected session says nothing about it.
   const title = protection.kind === "on" && !protection.protected ? `${view.title} · not paused at the limit` : view.title;

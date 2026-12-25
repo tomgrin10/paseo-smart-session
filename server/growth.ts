@@ -6,7 +6,6 @@
  */
 
 import { readContext } from "./store.ts";
-import { profileFor, type Thresholds } from "../shared/thresholds.ts";
 
 /**
  * How fast each agent's context is filling, in tokens per hour.
@@ -50,7 +49,7 @@ export async function contextGrowth(): Promise<Map<string, number>> {
 /**
  * When an agent's context would reach the point where compacting is the right call.
  *
- * Aimed at the window's own compact band, not at its ceiling: on a large window the
+ * Aimed at one of the session's own lines (percent), not at its ceiling: on a large window the
  * ceiling is never what bites first, so projecting to 100% would forecast a moment
  * nobody should ever reach.
  */
@@ -58,11 +57,10 @@ export function projectFull(
   usedTokens: number,
   maxTokens: number,
   ratePerHour: number | null,
-  thresholds?: Thresholds,
-  line: "compact" | "now" = "compact",
+  line: number,
 ): string | null {
   if (ratePerHour === null || ratePerHour <= 0) return null;
-  const room = maxTokens * (profileFor(maxTokens, thresholds)[line] / 100) - usedTokens;
+  const room = maxTokens * (line / 100) - usedTokens;
   if (room <= 0) return new Date().toISOString();
   return new Date(Date.now() + (room / ratePerHour) * 3_600_000).toISOString();
 }

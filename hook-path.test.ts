@@ -65,6 +65,7 @@ function realInstall(dir: string, version: string, label: string, marker: string
   mkdirSync(join(dir, "server"), { recursive: true });
   cpSync(join(REPO, "hooks"), join(dir, "hooks"), { recursive: true });
   cpSync(join(REPO, "server", "hooklib"), join(dir, "server", "hooklib"), { recursive: true });
+  cpSync(join(REPO, "shared", "session-lines.mjs"), join(dir, "shared", "session-lines.mjs"));
   for (const file of ["agent-tools.mjs", "daemon-password.mjs"]) cpSync(join(REPO, "server", file), join(dir, "server", file));
   cpSync(join(REPO, "mcp.mjs"), join(dir, "mcp.mjs"));
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "paseo-smart-session", version, type: "module" }));

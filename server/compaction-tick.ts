@@ -7,6 +7,7 @@
 
 import type { AgentRow } from "./daemon.ts";
 import {
+  LINE_MOVED,
   cancellation,
   compactionInstructions,
   confirmation,
@@ -25,6 +26,7 @@ import { claimContinuation, readClaim, releaseClaim } from "./hooklib/continuati
 import { compactedAfter, queue } from "./compaction-queue.ts";
 import { randomUUID } from "node:crypto";
 import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
+import { sessionLines } from "./session-lines.ts";
 import { readSettings } from "./settings.ts";
 import { dueTurnEnds, queueIdleCompactions } from "./idle-compact.ts";
 import { IDLE_MARGIN_MS, IDLE_SKIPPED } from "../shared/idle-compact.ts";
@@ -269,6 +271,15 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       if (item.origin === "idle-cache" && (agent.status !== "idle" || Date.now() - Date.parse(item.createdAt) > IDLE_MARGIN_MS)) {
         await queue.update(item.id, { state: "cancelled", error: IDLE_SKIPPED, settledAt: new Date().toISOString() });
         continue;
+      }
+      // A person raised this session's lines above where it is before its last-resort compaction went out: it was for the
+      // old line. One the agent or a person asked for has no such origin (`queue.add`) and still goes.
+      if (item.origin === "last-resort" && item.line !== undefined && agent.usedTokens !== null && agent.maxTokens) {
+        const { lastResort } = sessionLines(item.agentId, agent.maxTokens, settings);
+        if (lastResort > item.line && (agent.usedTokens / agent.maxTokens) * 100 < lastResort) {
+          await queue.update(item.id, { state: "cancelled", error: LINE_MOVED, settledAt: new Date().toISOString() });
+          continue;
+        }
       }
       // A full conversation rests on its error, and only a compaction gets it off it.
       if (agent.status !== "idle" && !(agent.status === "error" && (item.origin === "full" || conversationFull(agent.lastError)))) continue;
