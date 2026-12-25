@@ -813,6 +813,79 @@ test("seam C invariant: a running session at the guard's threshold is moved to a
   assert.equal(f.zs.sessions.x, "claude-b");
 });
 
+// `one-move-per-hold` (2026-12-24): with a third account that also has room, the pass after a move still asked
+// ZeroSub about the held session, so it moved to the right account and 0.2 s later on to another one.
+const threeClaude = () => new ZeroSub([...claudeAccounts(), { id: "claude-c", family: "claude", kind: "managed" }]);
+const cHalfUsed = (zs: ZeroSub, fiveHour = 60) => zs.read("claude-c", { at: T0, fiveHour, fiveResets: T0 + 5 * HOUR, weekly: 50 });
+const asks = (log: string[]) => log.filter(line => line.startsWith("rpc:")).map(line => (JSON.parse(line.slice(line.indexOf("{"))) as { accountId: string }).accountId);
+
+test("one-move-per-hold: a session ZeroSub just moved is not moved on to a third account", async t => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(t, { zerosub: threeClaude(), native: true, policy: { thresholdPct: 90 }, rpc: async (_m, i) => { f.zs.move(i.agentId, i.accountId, f.now + 50); return { outcome: "moved", detail: null }; } });
+  f.engine.zerosubPluginId = async () => "zerosub";
+  f.zs.sessions.x = "claude-a";
+  aNearlyBRoomy(f.zs); cHalfUsed(f.zs);
+  await f.engine.tick();
+  f.at(T0 + 200);
+  await f.engine.tick();
+  assert.deepEqual(asks(f.log), ["claude-b"], "exactly one move");
+  assert.equal(f.zs.sessions.x, "claude-b");
+  assert.equal(f.continuations().length, 1, "and it goes on there");
+  assert.match(f.sent[0]!, /moved to another account/);
+});
+
+test("one-move-per-hold: a move that landed without an answer is not followed by a second one", async t => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(t, { zerosub: threeClaude(), native: true, policy: { thresholdPct: 90 }, rpc: async (_m, i) => { f.zs.move(i.agentId, i.accountId, f.now + 50); throw new Error("Timed out"); } });
+  f.engine.zerosubPluginId = async () => "zerosub";
+  f.zs.sessions.x = "claude-a";
+  aNearlyBRoomy(f.zs); cHalfUsed(f.zs);
+  await f.engine.tick();
+  f.at(T0 + 200);
+  await f.engine.tick();
+  assert.deepEqual(asks(f.log), ["claude-b"]);
+  assert.equal(f.continuations().length, 1);
+});
+
+test("one-move-per-hold: Resume now and Move now leave a session ZeroSub just moved where it is", async t => {
+  for (const action of ["move", "resume"] as const) {
+    let f: Awaited<ReturnType<typeof fixture>>;
+    f = await fixture(t, { zerosub: threeClaude(), native: true, policy: { thresholdPct: 90, autoResume: false }, rpc: async (_m, i) => { f.zs.move(i.agentId, i.accountId, f.now + 50); return { outcome: "moved", detail: null }; } });
+    f.engine.zerosubPluginId = async () => "zerosub";
+    f.zs.sessions.x = "claude-a";
+    aNearlyBRoomy(f.zs); cHalfUsed(f.zs);
+    await f.engine.tick();
+    f.at(T0 + 200);
+    await f.engine.tick();
+    const [pause] = await f.pauses();
+    assert.equal(pause!.phase, "waiting", "automatic continuation is off");
+    if (action === "move") assert.equal((await f.engine.moveNow("x", pause!.id)).outcome, "already");
+    else await f.engine.resumeNow("x", pause!.id);
+    assert.deepEqual(asks(f.log), ["claude-b"], action);
+    if (action === "resume") assert.equal(f.sent.length, 1, "it continues where it is");
+  }
+});
+
+for (const outcome of ["moved", "pending"]) test(`one-move-per-hold: no second question while the first move is being applied (${outcome})`, async t => {
+  // ZeroSub answered, but its state still names the old account, and a new reading makes another account the best one.
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(t, { zerosub: threeClaude(), native: true, policy: { thresholdPct: 90 },
+    rpc: async (_m, i) => ({ outcome, reason: null, retryable: false, accountId: outcome === "moved" ? i.accountId : "claude-a", detail: null, waitingFor: null, backgroundWork: [], stopped: [] }) });
+  f.engine.zerosubPluginId = async () => "zerosub";
+  f.zs.sessions.x = "claude-a";
+  aNearlyBRoomy(f.zs); cHalfUsed(f.zs);
+  await f.engine.tick();
+  cHalfUsed(f.zs, 1); f.zs.readings["claude-c"]!.weekly = 1;
+  f.at(T0 + 200);
+  await f.engine.tick();
+  assert.deepEqual(asks(f.log), ["claude-b"], "exactly one move");
+  f.zs.move("x", "claude-b", f.now + 50);
+  f.at(T0 + 5_000);
+  await f.engine.tick();
+  assert.deepEqual(asks(f.log), ["claude-b"]);
+  assert.equal(f.continuations().length, 1);
+});
+
 test("seam C: an idle session at the guard's threshold is moved, never held", async t => {
   let f: Awaited<ReturnType<typeof fixture>>;
   f = await fixture(t, { native: true, policy: { thresholdPct: 90 }, rpc: (m, i) => zerosubMoves(() => f)(m, i) });
@@ -1220,6 +1293,9 @@ test("move-contract: replies are read one way, the reviewed contract and an olde
   assert.equal(moveAskDue(legacy, { now: T0 + 30_000, target: "claude-b", turnRunning: false, legacyEvery: MIN }), false);
   assert.equal(moveAskDue(legacy, { now: T0 + MIN, target: "claude-b", turnRunning: false, legacyEvery: MIN }), true);
   assert.equal(moveAskDue(legacy, { now: T0 + 1, target: "claude-a", turnRunning: false, legacyEvery: MIN }), true, "another target is a new question");
+  const moved = { at: T0, target: "claude-b", answer: readMoveReply({ outcome: "moved", reason: null, retryable: false, accountId: "claude-b" }, "claude-b") };
+  assert.equal(moveAskDue(moved, { now: T0 + 200, target: "claude-c", turnRunning: false, legacyEvery: MIN }), false, "but not while a move is being applied");
+  assert.equal(moveAskDue(moved, { now: T0 + 2 * MIN, target: "claude-c", turnRunning: false, legacyEvery: MIN }), true, "a later limit moves it again");
 });
 const pick = (a: ReturnType<typeof readMoveReply>) => a && { outcome: a.outcome, reason: a.reason, retryable: a.retryable, reasons: a.reasons };
 

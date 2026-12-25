@@ -34,7 +34,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types *.test.ts",
+    "test": "env -u SMART_SESSION_SHELL_OF -u CODEX_THREAD_ID node --test --experimental-strip-types *.test.ts",
     "check": "node check-bundles.mjs && node check-gitinstall.mjs && node check-teardown.mjs && node check-mcp-resolve.mjs && paseo-kit vendor --check report-issue server/report-issue && paseo-kit vendor --check call-plugin server/call-plugin && paseo-kit vendor --check popover-canvas client/popover-canvas",
     "verify": "npm run typecheck && npm run test && npm run check && node --test button-visibility.test.mjs && node release-notes.mjs check",
     "test:native": "node check-native-tools.mjs && node check-native-tools.mjs --stdio"

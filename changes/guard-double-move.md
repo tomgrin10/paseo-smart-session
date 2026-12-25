@@ -1,0 +1,1 @@
+- With three or more accounts, Session Guard moves an agent at its limit once, to the account with the most room. It could move it a second time right after, to another account.
