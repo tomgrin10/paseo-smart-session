@@ -52,6 +52,7 @@ const FALLBACK_ERROR = process.platform === "linux"
   ? "Native worker protection could not confirm ownership of a provider process, so that session is held in the foreground (its native subagents are not frozen)."
   : "Native worker protection requires Linux, so sessions are held in the foreground. Turn it off to stop this notice.";
 
+const AGENT_GONE = "The session was archived or deleted, so its hold ended.";
 export class Engine {
   private chain: Promise<unknown> = Promise.resolve();
   private stopped = false;
@@ -242,6 +243,11 @@ export class Engine {
     }
   }
 
+  /** Whether Paseo says the agent is archived or deleted (it answers null for one it doesn't know). Not being able to ask is no. */
+  private async gone(agentId: string): Promise<boolean> {
+    try { const agent = (await this.connect(client => client.fetchAgent(agentId)))?.agent; return !agent || !!agent.archivedAt; }
+    catch { return false; }
+  }
   /** Timeline I/O runs outside quota actions, so a slow append cannot prevent
    * another session from pausing or block the person's release action. */
   deliverTimeline(): Promise<void> {
@@ -264,7 +270,11 @@ export class Engine {
             return null;
           });
           if (!next) { if (!failed.size) this.timelineError = null; return; }
-          try { await this.publish!(next.agentId, next.notification, next.reconcile); }
+          try {
+            // Nothing can be added to an archived or deleted agent's chat: the row is settled, not tried for ever.
+            if (await this.gone(next.agentId)) this.trace(`chat-row ${next.agentId} pause ${short(next.notification.data.pauseId)} ${next.notification.data.event} dropped: the agent is archived or deleted`);
+            else await this.publish!(next.agentId, next.notification, next.reconcile);
+          }
           catch {
             this.timelineError = "Some Session Guard timeline entries are awaiting delivery. Pauses remain protected; delivery will retry.";
             failed.add(next.notification.data.pauseId);
@@ -715,6 +725,10 @@ export class Engine {
       for (const pause of state.pauses.filter(p => p.phase === "waiting" && p.idle && !p.suspension)) {
         await this.cancel(pause, "Session Guard turned off; the hold ended.", "guard-off"); released = true;
       }
+      // The others wait for the guard to be on again, but not for an agent that is gone (`gone-agents-are-left-alone`).
+      for (const pause of state.pauses.filter(p => isPending(p) && !p.suspension)) {
+        if (await this.gone(pause.agentId)) { await this.cancel(pause, AGENT_GONE, "archived"); released = true; }
+      }
     }
     if (released) await this.save(state);
     if (!policy.enabled) return;
@@ -813,9 +827,12 @@ export class Engine {
           this.now() - (timestamp(pause.settledAt) ?? 0) > UNATTENDED_SHOWN_MS) { delete pause.unattended; changed = true; }
       }
       for (const pause of state.pauses.filter(isPending)) {
-        // Ambiguous manual sends remain for inspection, never a blind retry.
-        if (pause.manualResume && pause.phase === "attention") continue;
         const agent = byId.get(pause.agentId);
+        // Ambiguous manual sends remain for inspection, never a blind retry; with the agent gone there is nothing to inspect.
+        if (pause.manualResume && pause.phase === "attention") {
+          if ((!agent || agent.archivedAt) && await this.gone(pause.agentId)) { await this.cancel(pause, AGENT_GONE, "archived"); changed = true; }
+          continue;
+        }
         const restarted = !!currentDaemon && !!pause.daemonIdentity && currentDaemon !== pause.daemonIdentity;
         // Paseo unloads a runtime that has been idle for an hour, in this same daemon, and a
         // wait for the reset usually outlasts that. Its close looks like a person's, so it is

@@ -772,6 +772,14 @@
   repeat ask is the same move, with no second pin, switch-guard count or row) keeps today's cadence. Root cause
   (2026-11-25): ZeroSub's reviewed contract stopped queueing, so a held session the guard thought "moves when the
   turn ends" would have stayed put. Tests: "move-contract" in `guard-zerosub-limits.test.ts`.
+- **Invariant (`gone-agents-are-left-alone`): nothing is asked of, or sent to, an archived or deleted agent again and
+  again.** Paseo appends nothing to its chat ("Unknown agent"), and a message sent to it unarchives and wakes it. So a
+  hold ends with its agent, also with the guard off or waiting for a person's check; a chat row still unsent is settled
+  as `sent` with a trace (`Engine.gone`; the state file's shape is frozen, and not being able to ask is never "gone"); a
+  full conversation's refused messages go only to an agent in the listing; a label of a workspace that is gone is
+  forgotten. Whatever keeps an agent id and tries again asks this first. Root cause (2026-12-24): the "released" row of
+  a hold on an agent archived a minute later was tried every 10 s for ever. Tests by that name in
+  `guard-engine.test.ts`, `full.test.ts` and `guard-labels.test.ts`.
 - **Invariant (`one-move-per-hold`): one hold moves a session once.** A hold that can end where the session is now
   (`ready`: ZeroSub moved it, or its own account has room) is never asked about again, and after `moved`, `pending` or
   `in_progress` no other target is asked for `IN_FLIGHT_MS`: ZeroSub's state may still name the old account. Resume now

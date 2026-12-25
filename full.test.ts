@@ -159,6 +159,24 @@ test("a full conversation is compacted by itself, then hears what it refused: on
   assert.equal(notices.length, 0);
 });
 
+test("gone-agents-are-left-alone: refused messages never go to an agent archived meanwhile, which would unarchive it", async () => {
+  const w = paseo();
+  w.fill();
+  const row = await w.recover();
+  w.world.refuseSends = false;
+  await w.tick(); // The /compact.
+  w.world.refuseSends = true;
+  await w.tick(); // Compacted; the messages could not go out yet.
+  assert.notEqual(file().items[0]!.confirmedAt, null);
+  w.world.refuseSends = false;
+  w.world.listed = false; // Archived: Paseo no longer lists it.
+  for (let i = 0; i < 3; i++) await w.tick();
+  assert.deepEqual(again(w.sent, row!.id), [], "nothing is sent to it");
+  w.world.listed = true; // Only a restart that listed it late, or unarchived.
+  await w.tick();
+  assert.deepEqual(again(w.sent, row!.id), REFUSED, "still owed once it is back");
+});
+
 test("Codex has no hooks: its compaction is read from the timeline", async () => {
   const w = paseo({ provider: "codex" });
   w.fill();

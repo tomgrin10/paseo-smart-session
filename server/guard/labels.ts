@@ -98,7 +98,11 @@ export class WorkspaceLabels {
       if (!action) { this.error = null; return; }
       await this.connect(async client => {
         if (!client.setWorkspaceLabel) throw new Error("Workspace labels are unavailable on this Paseo host.");
-        await client.setWorkspaceLabel({ workspaceId: action.workspaceId, assigned: action.assigned, label: { ...PAUSED_WORKSPACE_LABEL, name: action.name } });
+        try { await client.setWorkspaceLabel({ workspaceId: action.workspaceId, assigned: action.assigned, label: { ...PAUSED_WORKSPACE_LABEL, name: action.name } }); }
+        catch (error) {
+          // An archived or deleted workspace has no label to take off: forgotten, or it would hold up every other one.
+          if (action.assigned || !/workspace.not.found/i.test(`${(error as { code?: unknown } | null)?.code} ${error instanceof Error ? error.message : error}`)) throw error;
+        }
       });
       if (action.assigned) acknowledged.add(`${action.workspaceId}\0${action.name}`);
       else await this.exclusive(async () => {
