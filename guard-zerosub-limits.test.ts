@@ -8,6 +8,7 @@
  * (`server/service.ts` `handleUnavailable`): record the limit on the account, then
  * either move the agent to a usable account and send its own continue prompt, or stop.
  */
+import "./test-tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

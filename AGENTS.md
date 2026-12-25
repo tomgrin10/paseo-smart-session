@@ -916,6 +916,10 @@ Tests run on Node's own runner with type stripping (`node --test --experimental-
 test must fail on the unfixed code for the reason it claims — delete the line it covers and watch it
 fail before believing it.
 
+A test file that makes temp folders imports `./test-tmp.ts` first: its folders then sit in one folder of its own,
+removed when its process ends, also after a failure (a full run used to leave 376 in `/tmp`). `test-tmp.test.ts`
+fails for a file that forgets it.
+
 ### 2. Load it
 
 ```sh

@@ -6,6 +6,7 @@
  * in a throwaway PASEO_HOME. The daemon URL also points at a closed port, so nothing
  * here can reach a running Paseo.
  */
+import "./test-tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";

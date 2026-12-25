@@ -1,3 +1,4 @@
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";

@@ -7,6 +7,7 @@
  * waits for the turn to end and goes in order, a command alone.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

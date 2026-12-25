@@ -3,6 +3,7 @@
 // compaction, to record or drop. Every string here is invented; the shapes follow an audit of items that lived only
 // in a summary's "Pending Tasks" list and faded after a few compactions.
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";

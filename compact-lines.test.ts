@@ -6,6 +6,7 @@
  * `$PASEO_HOME`, on a 1M window whose defaults put the lines at 30% and 40%.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

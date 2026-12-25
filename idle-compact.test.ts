@@ -8,6 +8,7 @@
  * governor tick against real files with a fake daemon, and the real Stop hook in a child process.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

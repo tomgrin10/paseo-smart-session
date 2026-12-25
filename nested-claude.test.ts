@@ -3,6 +3,7 @@
  * runs the same user-level hooks. Root cause (2026-12-24): the agent id was taken as proof the session is the agent, so
  * the child wrote the agent's turn end, took its notices and was asked to compact.
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

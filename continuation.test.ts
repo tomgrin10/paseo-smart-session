@@ -8,6 +8,7 @@
  * real files with a fake daemon, and the real `UserPromptSubmit` hook in a child process.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

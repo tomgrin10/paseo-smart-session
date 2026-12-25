@@ -10,6 +10,7 @@
  * These run the real governor tick against real files with a fake daemon, and the real session-open contribution.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -3,6 +3,7 @@
  * and only then does the workspace badge leave it to that row. Follow-up missing, too old for the RPC, or slow leaves
  * every surface exactly as it was.
  */
+import "./test-tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";

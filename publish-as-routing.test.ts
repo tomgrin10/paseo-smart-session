@@ -5,6 +5,7 @@
  *
  * Every name, url and account here is fictional.
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";

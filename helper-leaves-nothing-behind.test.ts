@@ -4,6 +4,7 @@
  * workspace into a new background workspace of its own, and only the agent was archived, so every publish left one
  * "stage" workspace in Paseo's lists; a month of publishing left a few hundred.
  */
+import "./test-tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";

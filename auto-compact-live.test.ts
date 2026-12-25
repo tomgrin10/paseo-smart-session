@@ -10,6 +10,7 @@
  * weigh none and record no `auto` PostCompact; `/compact` in the managed session must write a compact boundary.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

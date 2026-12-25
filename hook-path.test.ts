@@ -7,6 +7,7 @@
  * Everything here runs against a sandbox PASEO_HOME and CLAUDE_CONFIG_DIR.
  */
 
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

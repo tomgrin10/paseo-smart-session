@@ -4,6 +4,7 @@
  * Read of the files the job names are allowed. Root cause (2026-12-22): the helper ran with every permission on the
  * main account and its limits were prompt text, while it reads page content other people can write.
  */
+import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
