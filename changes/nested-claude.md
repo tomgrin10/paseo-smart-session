@@ -1,1 +1,0 @@
-- A `claude -p` an agent runs from its own shell is no longer taken for the agent: it isn't asked to compact or told the agent's news, and its turns don't count as the agent's. It keeps Claude Code's own auto-compact.
