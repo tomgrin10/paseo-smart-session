@@ -572,6 +572,9 @@
   replay found no provable loss in 220 compactions, but nothing measured it. Tests:
   `open-tasks-survive-compaction.test.ts` (a forced compaction with a fake Follow-up read, the real hook with none to
   reach).
+- **Invariant (`queue-parsed-once`): an unchanged `compactions.json` is parsed once, and each reader gets rows of its
+  own.** The file keeps every compaction there was; the ticks read it many times a minute (2026-12-25: megabytes parsed
+  each time). `load` compares the open file's inode, size and time. Test: `compaction-queue-read.test.ts`.
 - **Invariant: one `/compact` in flight per agent.** An agent has at most one `pending` request: `queue.add` joins
   the one already waiting (its own earlier ask, or a retry `settleCancelled` queued) with the newest reason, state path
   and continuation, keeps its id, `attempt` and `retryOf`, and `request_compaction` tells the agent it joined. The tick

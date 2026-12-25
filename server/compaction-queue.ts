@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
@@ -54,11 +54,36 @@ function normalize(item: CompactionRequest): CompactionRequest {
   };
 }
 
+interface QueueFile { version?: number; items?: CompactionRequest[]; handlesFull?: unknown; handlesFullFor?: unknown }
+
+/**
+ * The file as last parsed. It holds every compaction there was, and the ticks read it many times a minute though it
+ * changes a few times an hour, so a file that still matches is not parsed again (`queue-parsed-once`).
+ */
+let last: { path: string; ino: number; size: number; mtimeMs: number; file: QueueFile } | null = null;
+
+async function load(): Promise<QueueFile> {
+  const path = queuePath();
+  const handle = await open(path, "r");
+  try {
+    // One open file: its stat and its text describe the same inode, even mid-rename.
+    const { ino, size, mtimeMs } = await handle.stat();
+    if (last === null || last.path !== path || last.ino !== ino || last.size !== size || last.mtimeMs !== mtimeMs) {
+      last = { path, ino, size, mtimeMs, file: JSON.parse(await handle.readFile("utf8")) as QueueFile };
+    }
+    return last.file;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Callers change the rows they read, so each gets its own copy; only a row holding objects needs a deep one. */
+const own = (item: CompactionRequest): CompactionRequest =>
+  normalize(Object.values(item).some((value) => typeof value === "object" && value !== null) ? structuredClone(item) : item);
+
 async function readAll(): Promise<CompactionRequest[]> {
   try {
-    const raw = await readFile(queuePath(), "utf8");
-    const parsed = JSON.parse(raw) as { version?: number; items?: CompactionRequest[] };
-    return (parsed.items ?? []).map(normalize);
+    return ((await load()).items ?? []).map(own);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "ENOENT") console.error("[smart-session] could not read the compaction queue", String(error));
@@ -83,7 +108,7 @@ export const queue = {
       handles = { handlesFull: on, handlesFullFor: on ? FULL_PROVIDERS : [] };
       let said: unknown = null;
       try {
-        const file = JSON.parse(await readFile(queuePath(), "utf8")) as { handlesFull?: unknown; handlesFullFor?: unknown };
+        const file = await load();
         said = [file.handlesFull, file.handlesFullFor];
       } catch (error) {
         // A file that can't be read is left as it is: writing it would drop its rows.
