@@ -772,6 +772,11 @@
   repeat ask is the same move, with no second pin, switch-guard count or row) keeps today's cadence. Root cause
   (2026-11-25): ZeroSub's reviewed contract stopped queueing, so a held session the guard thought "moves when the
   turn ends" would have stayed put. Tests: "move-contract" in `guard-zerosub-limits.test.ts`.
+- **Invariant (`a-refused-message-reaches-once`): the same words from the same author are one message.** Somebody who sees
+  a message refused types it again, with a new id, before or after the compaction. So what a full conversation owes is
+  counted by author and words, not only by id (`eachOnce`), and before the messages go out the chat is read once more for
+  what was written since the compaction (`writtenSince`). The same words from another agent, and pictures without words,
+  stay messages of their own. Tests by that name in `full.test.ts`.
 - **Invariant (`gone-agents-are-left-alone`): nothing is asked of, or sent to, an archived or deleted agent again and
   again.** Paseo appends nothing to its chat ("Unknown agent"), and a message sent to it unarchives and wakes it. So a
   hold ends with its agent, also with the guard off or waiting for a person's check; a chat row still unsent is settled

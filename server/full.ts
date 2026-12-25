@@ -20,7 +20,7 @@ import { join } from "node:path";
 
 import type { AgentRow, DaemonClient } from "./daemon.ts";
 import { HELPER_LABEL } from "../shared/publish-as.ts";
-import { FULL_LIMIT, FULL_REASON, FULL_WINDOW_MS, fullFailure, conversationFull, compactOutcome, freedSince, handlesProvider, planFull, resendFailure, resentText, type Freed, type FullPlan, type Refused, type TimelineEntry } from "../shared/full.ts";
+import { FULL_LIMIT, FULL_REASON, FULL_WINDOW_MS, fullFailure, conversationFull, compactOutcome, eachOnce, freedSince, handlesProvider, planFull, resendFailure, resentText, sameMessage, writtenSince, type Freed, type FullPlan, type Refused, type TimelineEntry } from "../shared/full.ts";
 import { LOST_CAP_MS, type CompactionRequest } from "../shared/governor.ts";
 import { queue } from "./compaction-queue.ts";
 import { heldAgents } from "./idle-compact.ts";
@@ -220,16 +220,17 @@ export async function settleFailed(row: CompactionRequest, freed: Freed): Promis
   // The chat also has what was refused after ours went out; the kept file, what is too far up in it by now.
   const kept = stashed(row.id);
   const all = [...kept, ...freed.refused.filter((message) => !kept.some((old) => old.id === message.id))];
+  const once = eachOnce(all);
   const says = await followUpFull(row.agentId);
   if (says === null && (all.length > 0 || (row.resend?.length ?? 0) > 0)) {
     // Whose /compact it was can't be known: sending them could send them twice.
     if (Date.now() - Date.parse(freed.at) < ASK_MS) return false;
     await queue.update(row.id, { confirmedAt: freed.at });
-    await failResend(row, Math.max(all.length, row.resend?.length ?? 0));
+    await failResend(row, Math.max(once.length, row.resend?.length ?? 0));
     return true;
   }
   const theirs = freed.by !== null && says?.compactIds.includes(freed.by) === true;
-  const owed = theirs ? [] : all.filter((message) => !freed.texts.includes(message.text));
+  const owed = theirs ? [] : once.filter((message) => !freed.texts.includes(message.text));
   // Without its text a message's id stays on the row, and `resend` says that it could not go out.
   const lost = theirs ? [] : (row.resend ?? []).filter((id) => !all.some((message) => message.id === id));
   stash(row.id, owed);
@@ -256,7 +257,10 @@ export const owesResend = (row: CompactionRequest): boolean => row.origin === "f
  */
 export async function resend(client: DaemonClient, row: CompactionRequest): Promise<void> {
   const messages = stashed(row.id);
-  for (const message of messages) {
+  // Typed again since the compaction (`a-refused-message-reaches-once`): the agent has it.
+  const reached = messages.length === 0 ? [] : writtenSince(await tail(client, row.agentId), Date.parse(row.confirmedAt ?? ""));
+  for (const message of eachOnce(messages)) {
+    if (reached.some((other) => sameMessage(other, message))) continue;
     await sendQueued((activeTurnBehavior) => client.sendMessage(row.agentId, resentText(message), {
       messageId: `smart-session-resend-${row.id}-${message.id}`,
       ...(activeTurnBehavior === undefined ? {} : { activeTurnBehavior }),
