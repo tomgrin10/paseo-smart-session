@@ -1,1 +1,0 @@
-- Smart Compact no longer re-reads its whole list of past compactions several times a minute, so it stays light as the list grows.

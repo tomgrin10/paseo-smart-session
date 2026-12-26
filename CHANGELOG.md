@@ -2,6 +2,14 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.12.0 (2026-12-27)
+
+You can now choose, for each session, when it is asked to compact.
+
+- **Compaction percentage per session.** Open the context pill, press **Change** and enter a percentage, 60 for example. The other lines and the early reminders move along; **Use default** goes back. You can also ask an agent to change it.
+- The pill's pop-up now says at which percentage Smart Session compacts a session by itself.
+- Smart Session uses much less processor time on a host with many closed sessions or a long list of past compactions.
+
 ## 3.11.0 (2026-12-25)
 
 When a conversation gets full, Smart Session now frees it and the agent carries on.
