@@ -41,8 +41,10 @@ const resolve = (lines: ReturnType<typeof own> | null, maxTokens = M, hardLimitP
 
 test("setting 60% is enough: the mid-turn and last-resort lines and the early notices move along", () => {
   assert.deepEqual(resolve(null), { ...DEFAULT_THRESHOLDS.large, lastResort: 55, hard: 90 }, "the defaults, untouched");
-  assert.deepEqual(resolve(own(60)), { notice: 30, closing: 44, compact: 60, now: 70, lastResort: 85, hard: 90 });
+  assert.deepEqual(resolve(own(60)), { notice: 45, closing: 52, compact: 60, now: 70, lastResort: 85, hard: 90 }, "each as far before the line as by default");
   assert.deepEqual(resolve(own(20)).now, 30, "and down again");
+  const low = resolve(own(10));
+  assert.deepEqual([low.notice, low.closing], [5, 7], "below the default the early notices scale, never to zero");
   assert.equal(resolve(own(60, 62)).now, 62, "unless it was set");
   assert.deepEqual([resolve(own(60), 200_000).now, resolve(own(60), 200_000).lastResort], [65, 68], "a small window's distances");
 });

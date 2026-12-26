@@ -30,8 +30,9 @@ export function hardLimitFor(maxTokens, hardLimit = DEFAULT_HARD_LIMIT) {
  *
  * `own` is what a person set for this session: `{ compact, now }`, `now` null when only the first was set; the mid-turn
  * line then keeps the default's distance above it. Both stay below the hard limit, also when that was lowered or the
- * session moved to a smaller window since. The earlier bands (`notice`, `closing`) scale along, so a session set to 60%
- * isn't told to wrap up at 22%. Without `own` the defaults come back exactly as they are.
+ * session moved to a smaller window since. The earlier bands (`notice`, `closing`) move up by as many points as the first
+ * line: 60% on a large window says "start closing out" 8 points before it, like the default, not at 44%. Below the
+ * default they scale down instead, so they never reach zero. Without `own` the defaults come back exactly as they are.
  */
 export function linesFor({ thresholds, hardLimitPct = DEFAULT_HARD_LIMIT, maxTokens, own = null }) {
   const large = maxTokens >= thresholds.largeWindowFrom;
@@ -41,8 +42,9 @@ export function linesFor({ thresholds, hardLimitPct = DEFAULT_HARD_LIMIT, maxTok
   if (own !== null && own !== undefined) {
     const compact = Math.max(1, Math.min(own.compact, hard - 1));
     const now = Math.max(compact + 1, Math.min(own.now ?? compact + (base.now - base.compact), hard - 1));
-    const scaled = (value) => Math.max(1, Math.min(compact, Math.round((value * compact) / base.compact)));
-    lines = { notice: scaled(base.notice), closing: scaled(base.closing), compact, now };
+    const earlier = (value) =>
+      compact > base.compact ? value + (compact - base.compact) : Math.max(1, Math.min(compact, Math.round((value * compact) / base.compact)));
+    lines = { notice: earlier(base.notice), closing: earlier(base.closing), compact, now };
   }
   const gap = large ? LAST_RESORT_GAP.large : LAST_RESORT_GAP.small;
   return { ...lines, lastResort: Math.min(hard, Math.max(lines.now + 1, Math.min(95, lines.now + gap))), hard };

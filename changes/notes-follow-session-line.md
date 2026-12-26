@@ -1,0 +1,1 @@
+- A session set to compact later is also told later to start wrapping up: 8 points before its own percentage on a large window, as by default.
