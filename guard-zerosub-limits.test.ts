@@ -121,7 +121,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, options: { z
   // Paseo's reading measures only the CLI login.
   let paseoPct = options.paseoPct ?? 0;
   let paseoResets = T0 + 2 * HOUR;
-  const paseo = (): Usage => ({ fetchedAt: iso(now), providers: [{ providerId: provider, status: "available", fetchedAt: iso(now),
+  let paseoAt: number | null = null; // Paseo's cache: when its reading was taken, if not now.
+  const paseo = (): Usage => ({ fetchedAt: iso(now), providers: [{ providerId: provider, status: "available", fetchedAt: iso(paseoAt ?? now),
     windows: [{ id: provider === "codex" ? "session" : "five_hour", usedPct: paseoPct, resetsAt: iso(paseoResets) }] }] });
   const log: string[] = [];
   const sent: string[] = [];
@@ -165,7 +166,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, options: { z
     store, engine, agent, zs: zs!, log, native, sent,
     at: (ms: number) => { now = ms; },
     get now() { return now; },
-    paseoReads: (pct: number, resets = paseoResets) => { paseoPct = pct; paseoResets = resets; },
+    paseoReads: (pct: number, resets = paseoResets, at: number | null = null) => { paseoPct = pct; paseoResets = resets; paseoAt = at; },
     hitLimit,
     async pauses(): Promise<Pause[]> { return (await store.read()).pauses; },
     continuations: () => log.filter(l => l.startsWith("guard:continue") || l === "zerosub:continue"),
@@ -357,6 +358,29 @@ test("(g) Codex, one account: a failed limit turn pauses on ZeroSub's recorded l
   f.paseoReads(0, T0 + 7 * HOUR);
   await f.engine.tick(); await f.engine.tick();
   assert.equal(f.continuations().length, 1);
+});
+
+test("newest-reading-decides invariant: after an early reset the agent continues once, though Paseo's cached reading still says full", async t => {
+  const f = await fixture(t, { provider: "codex", paseoPct: 100, zerosub: new ZeroSub(claudeAccounts()) });
+  const weeklyResets = T0 + 30 * HOUR;
+  f.paseoReads(100, weeklyResets);
+  f.zs.read("codex-main", { at: T0, fiveHour: 0, fiveResets: T0 + 5 * HOUR, weekly: 100, weeklyResets });
+  await f.engine.tick(); await f.engine.tick();
+  assert.equal((await f.pauses()).length, 1);
+
+  f.at(T0 + HOUR); // The week was reset 29 hours early. ZeroSub has read it; Paseo still serves its row from before.
+  f.paseoReads(100, weeklyResets, f.now - 2 * MIN);
+  f.zs.read("codex-main", { at: f.now - 10_000, fiveHour: 0, fiveResets: f.now + 5 * HOUR, weekly: 0, weeklyResets: f.now + 168 * HOUR });
+  await f.engine.tick(); await f.engine.tick();
+  f.at(f.now + MIN); f.paseoReads(1, f.now + 168 * HOUR);
+  await f.engine.tick();
+  assert.equal(f.continuations().length, 1, "one continuation");
+  assert.equal((await f.pauses()).length, 1, "and no second hold on the old reading");
+
+  f.at(f.now + HOUR); // The other way round: Paseo's reading is the newer one, and it is full again.
+  f.paseoReads(100, f.now + 2 * HOUR);
+  await f.engine.tick();
+  assert.equal((await f.pauses()).length, 2, "a newer full reading from Paseo still holds");
 });
 
 test("(h) without ZeroSub nothing changes: a notice turn alone records no pause, a full reading interrupts", async t => {
