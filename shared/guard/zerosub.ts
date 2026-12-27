@@ -410,18 +410,30 @@ export function accountView(
     const fetched = time(snapshot.readings[account.id]?.fetchedAt);
     return fetched !== null && fetched > since && hasRoom(snapshot, account, policy.thresholdPct, policy.windowIds, now);
   };
+  /**
+   * Invariant (`newest-reading-decides`): the main account's row is the newer of Paseo's (or the recorder's) and
+   * ZeroSub's, because `roomSince` and `movedSince`, which end a hold, read ZeroSub's. Root cause (2026-12-25): a
+   * weekly limit was reset early; the hold ended on ZeroSub's new reading, and the same pass held the agent again on
+   * Paseo's cached 100%, so it got its continuation twice.
+   */
+  const rowOf = (account: ZeroSubAccount, provider: string): ProviderUsage | undefined => {
+    const read: ProviderUsage = { ...accountUsage(snapshot, account), providerId: provider };
+    if (account.kind !== "main") return read;
+    const paseo = usage.providers.find((p) => p.providerId === provider);
+    if (paseo?.status !== "available" || read.status !== "available") return paseo;
+    const [mine, theirs] = [time(read.fetchedAt), time(paseo.fetchedAt ?? usage.fetchedAt)];
+    // Only a reading of the windows the guard watches can stand in for Paseo's.
+    const watched = read.windows.some((w) => policy.windowIds.includes(w.id));
+    return watched && mine !== null && mine <= now && (theirs === null || mine > theirs) ? read : paseo;
+  };
   return {
     usageFor(agentId, provider) {
       const account = accountOf(snapshot, agentId, provider);
       if (!account) return usage;
-      // The CLI login is what Paseo and the recorder already measure, and measure more
-      // often; ZeroSub only adds a limit it recorded on it.
-      const own = account.kind === "main"
-        ? usage.providers.find((p) => p.providerId === provider)
-        : { ...accountUsage(snapshot, account), providerId: provider };
+      const own = rowOf(account, provider);
       if (!own) return usage;
       const shown = withOut(own, account, now, policy.windowIds);
-      if (shown === own && account.kind === "main") return usage;
+      if (usage.providers.includes(shown)) return usage;
       return { ...usage, providers: [...usage.providers.filter((p) => p.providerId !== provider), shown] };
     },
     failsOver(agentId, provider) {
@@ -456,7 +468,7 @@ export function accountView(
     limitWindow(agentId, provider) {
       const account = accountOf(snapshot, agentId, provider);
       if (!account) return null;
-      const own = account.kind === "main" ? usage.providers.find((p) => p.providerId === provider) : accountUsage(snapshot, account);
+      const own = rowOf(account, provider);
       let best: { id: string; at: number } | null = null;
       for (const window of own?.status === "available" ? own.windows : []) {
         const resets = time(window.resetsAt) ?? Infinity;

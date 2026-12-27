@@ -754,6 +754,9 @@
   it continues there, never on the account still out. `nextRoomAt` and `resetAccount` are display only:
   `anchorResetsAt` stays the session's own account's reset, because `resetReady` reads it to tell its
   own window rolled over; pointing it at another account let a stale low reading release a hold.
+  **The newest reading decides** (`newest-reading-decides`): for the main account Paseo's row and ZeroSub's reading
+  are both at hand, and `accountView` uses the newer, for starting a hold as for ending one. Else an early reset ends
+  a hold on the one and starts it again on the other.
   Resume now moves first too while an account has room (`resumeOnMove`), else resumes in place. ZeroSub's files are read-only
   and parsed defensively. Never copy an email or a generated (`autoLabel`) label out of them, and
   never open an account home.
