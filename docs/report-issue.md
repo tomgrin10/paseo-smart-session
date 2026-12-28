@@ -57,6 +57,9 @@ Everything the agent writes, every row and every log line goes through the modul
 (`repo-N`, read from each project's `origin` while a report is prepared), and workspace, project and agent titles
 (`PR-N`). `report-issue.test.ts` holds it for Smart Session's own diagnostics.
 
+The names come from the calling handler's own Paseo API, before anything else, and a failed read refuses the draft
+or the link (`no-report-without-its-names`): Paseo 0.23 closes that API once the call ends.
+
 ## Renders
 
 `docs/evidence/report-issue/` (an isolated Paseo 0.15.4 harness with fictional workspaces; not shipped in the
