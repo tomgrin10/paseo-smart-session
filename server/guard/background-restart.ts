@@ -31,8 +31,14 @@ export function backgroundRestartText(names: readonly string[]): string {
 }
 /** Ids of background work the daemon runs itself (a heartbeat, a pull request watch), not the session's process. */
 const PASEO_OWN = /^(heartbeat|daemon):/;
-/** Noted this recently before the restart: a pass runs every few seconds, so older means stale. */
-export const BACKGROUND_RECENT_MS = 10 * 60_000;
+/**
+ * How old a note may be and still count. It is as old as the outage: a host that stalls out of memory runs no pass
+ * for a while, and then it is down (24 minutes on 2026-12-28), or it is off overnight. Older means passes had
+ * stopped long before the restart.
+ */
+export const BACKGROUND_RECENT_MS = 12 * 60 * 60_000;
+/** How long after the restart Paseo may still be loading its sessions. */
+const LOADING_MS = 10 * 60_000;
 /** How many sessions one pass wakes, and the least time between two passes that wake any. */
 export const WAKES_PER_PASS = 3;
 export const WAKE_GAP_MS = 30_000;
@@ -130,7 +136,7 @@ export class BackgroundRestart {
       let agent = byId.get(agentId);
       try { agent ??= (await client.fetchAgent(agentId))?.agent; } catch { continue; } // Can't be read now: it keeps waiting.
       // Paseo can list a session late while it loads, and shows one that is only being opened as initializing.
-      if (agent ? agent.status === "initializing" : now - noted.restartAt <= BACKGROUND_RECENT_MS) continue;
+      if (agent ? agent.status === "initializing" : now - noted.restartAt <= LOADING_MS) continue;
       if (!agent || agent.archivedAt || !["closed", "idle"].includes(agent.status) || agent.provider !== noted.provider ||
         (agent.lastUserMessageAt ?? null) !== noted.lastUserMessageAt || agent.pendingPermissions?.length || held(agentId)) delete waiting.sessions[agentId];
       else ready.push(agentId);

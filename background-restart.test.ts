@@ -108,7 +108,15 @@ test("a session that moved on while it waited is not woken; one listed late or b
   assert.deepEqual(h.sent.map(s => s.id).sort(), ["s0", "s1", "s10", "s11", "s2", "s3", "s4", "s8", "s9"]);
 });
 
-test("what waits is dropped once no pass looked for ten minutes", async t => {
+test("a long outage still wakes them: the host stalled out of memory and then rebooted", async t => {
+  // 2026-12-28: the last pass ran at 07:34, the host rebooted at 07:50 and the next pass ran at 07:59.
+  const h = await twelve(t);
+  assert.equal(await h.step("two", 25 * 60_000), 0, "none while Paseo is still loading");
+  for (let i = 0; i < 4; i++) await h.step("two");
+  assert.deepEqual(h.sent.map(s => s.id), h.ids);
+});
+
+test("what waits is dropped once no pass looked for twelve hours", async t => {
   const h = await twelve(t);
   await h.step("two"); await h.step("two");
   assert.equal(await h.step("two", BACKGROUND_RECENT_MS + 1), 0);
@@ -128,7 +136,7 @@ for (const change of ["finished", "running", "message", "archived", "held", "sta
     if (change === "archived") a.archivedAt = "2026-10-06T10:01:00Z";
     if (change === "permission") { a.status = "idle"; a.pendingPermissions = [{}]; }
     if (change === "provider") a.provider = "codex";
-    const restart = change === "stale" ? base + 11 * 60_000 : base;
+    const restart = change === "stale" ? base + BACKGROUND_RECENT_MS + 1 : base;
     for (const at of [0, WAKE_GAP_MS, 2 * WAKE_GAP_MS]) { h.time(restart + at); await h.pass("boot:daemon-two", change === "held" ? () => true : undefined); }
     assert.deepEqual(h.sent, []);
   });
