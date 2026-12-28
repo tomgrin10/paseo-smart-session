@@ -1,1 +1,0 @@
-- When a usage limit is reset early, a paused agent now continues once. It was paused again for about a minute on an old usage reading and then got the message to continue a second time.

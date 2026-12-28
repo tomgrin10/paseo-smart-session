@@ -2,6 +2,10 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.12.1 (2026-12-28)
+
+- When a usage limit is reset early, a paused agent now continues once. It was paused again for about a minute on an old usage reading and then got the message to continue a second time.
+
 ## 3.12.0 (2026-12-27)
 
 You can now choose, for each session, when it is asked to compact.
