@@ -1,9 +1,10 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { guardSend, type GuardClient } from "./client.ts";
 import { jobName, waitsOnBackground } from "../../shared/guard/hold.ts";
 import type { Agent } from "../../shared/guard/policy.ts";
 import { markKilledTold } from "../hooklib/killed-jobs.mjs";
+import { readTurnEnd, turnEndPath } from "../hooklib/turn-end.mjs";
 
 /**
  * Invariant (`background-restart`): a session that was idle while its own background agents or jobs
@@ -15,6 +16,10 @@ import { markKilledTold } from "../hooklib/killed-jobs.mjs";
  * idle session has running; the first pass under a new daemon moves each one noted recently to `waiting`,
  * and each one still unchanged (no new message, not archived, not held) gets one continuation. Heartbeats
  * and Paseo's own watches (`PASEO_OWN`) live in the daemon and come back with it, so they never count.
+ *
+ * A host that stalls runs no pass before it goes down, so work started in that time is in no note. The Stop hook's
+ * record of the last turn end is on disk by then: one written after the last pass, with work still running, counts
+ * like a note, without the names (`endedSince`).
  *
  * Each continuation starts an agent process just as Paseo loads and resumes its own, and about 20 starting at
  * once stalled a host for minutes. So they go out `WAKES_PER_PASS` at a time, `WAKE_GAP_MS` apart, the first
@@ -44,10 +49,31 @@ export const WAKES_PER_PASS = 3;
 export const WAKE_GAP_MS = 30_000;
 
 interface Job { id: string; name: string }
-interface Noted { provider: string; lastUserMessageAt: string | null; seenAt: string; agents?: string[]; jobs?: Job[] }
+interface Noted { provider: string; lastUserMessageAt: string | null; seenAt: string; agents?: string[]; jobs?: Job[];
+  /** From the Stop hook, not from a pass: when that turn ended. */
+  endedAt?: string }
 /** Sessions a restart stopped that are not told yet. */
 interface Waiting { sessions: Record<string, Noted & { restartAt: number }>; checkedAt: number; nextWakeAt: number }
-interface Saved { version: 1; daemon: string | null; sessions: Record<string, Noted>; waiting?: Waiting }
+interface Saved { version: 1; daemon: string | null; sessions: Record<string, Noted>; waiting?: Waiting;
+  /** About when the last pass ran: at most `PASS_NOTE_MS` before it. */
+  passAt?: string }
+
+const PASS_NOTE_MS = 60_000;
+
+/** Sessions whose last turn ended after `since` with background work still running, by the Stop hook's records. */
+async function endedSince(since: number): Promise<{ agentId: string; at: string }[]> {
+  const folder = dirname(turnEndPath("any"));
+  const ended: { agentId: string; at: string }[] = [];
+  for (const name of await readdir(folder).catch(() => [])) {
+    if (!name.endsWith(".json")) continue;
+    // The files of every session there ever was stay here: only the recent ones are read.
+    const written = await stat(join(folder, name)).then(s => s.mtimeMs, () => 0);
+    if (written < since) continue;
+    const agentId = name.slice(0, -".json".length), end = readTurnEnd(agentId);
+    if (end?.background && Date.parse(end.at) > since) ended.push({ agentId, at: end.at });
+  }
+  return ended;
+}
 
 export class BackgroundRestart {
   private readonly file: string;
@@ -69,10 +95,10 @@ export class BackgroundRestart {
     await writeFile(temp, JSON.stringify(saved));
     await rename(temp, this.file);
   }
-  /** Whether there is anything to do or to note: something noted before, or an idle session with work running now. */
+  /** Whether there is anything to do or to note: a file from before (its `passAt` must stay true), or an idle session with work running now. */
   async matters(client: GuardClient, agents: readonly Agent[]): Promise<boolean> {
     const saved = await this.read();
-    if (saved.waiting || Object.keys(saved.sessions).length > 0) return true;
+    if (saved.daemon !== null) return true;
     for (const agent of agents) {
       if (agent.status !== "idle" || agent.archivedAt) continue;
       const running = await this.running(client, agent).catch(() => null);
@@ -95,6 +121,10 @@ export class BackgroundRestart {
       // Those an earlier restart left waiting stay in line, ahead of the new ones.
       const waiting = this.stillWaiting(saved);
       for (const [agentId, noted] of recent) waiting[agentId] = { ...noted, restartAt: now };
+      const passAt = Date.parse(saved.passAt ?? "");
+      if (now - passAt <= BACKGROUND_RECENT_MS) for (const { agentId, at } of await endedSince(passAt)) {
+        waiting[agentId] ??= { provider: "", lastUserMessageAt: null, seenAt: at, endedAt: at, restartAt: now };
+      }
       saved.sessions = {};
       if (Object.keys(waiting).length > 0) saved.waiting = { sessions: waiting, checkedAt: now, nextWakeAt: now + WAKE_GAP_MS };
       else delete saved.waiting;
@@ -119,11 +149,17 @@ export class BackgroundRestart {
       }
     }
     for (const id of Object.keys(saved.sessions)) if (!byId.has(id)) { delete saved.sessions[id]; changed = true; }
+    if (!(this.now() - Date.parse(saved.passAt ?? "") < PASS_NOTE_MS)) { saved.passAt = new Date(this.now()).toISOString(); changed = true; }
     if (changed) await this.write(saved);
   }
   /** What still waits, or nothing once no pass looked for `BACKGROUND_RECENT_MS`: by then it is old news. */
   private stillWaiting(saved: Saved): Waiting["sessions"] {
     return saved.waiting && this.now() - saved.waiting.checkedAt <= BACKGROUND_RECENT_MS ? saved.waiting.sessions : {};
+  }
+  /** Whether the session had a message or a turn, or changed its provider, since it was noted. */
+  private movedOn(agent: Agent, noted: Noted): boolean {
+    if (noted.endedAt === undefined) return agent.provider !== noted.provider || (agent.lastUserMessageAt ?? null) !== noted.lastUserMessageAt;
+    return Date.parse(agent.lastUserMessageAt ?? "") > Date.parse(noted.endedAt) || readTurnEnd(agent.id)?.at !== noted.endedAt;
   }
   /** Drops the waiting sessions that no longer need telling, and tells the next few when the gap has passed. */
   private async wake(client: GuardClient, saved: Saved, byId: ReadonlyMap<string, Agent>, held: (agentId: string) => boolean) {
@@ -137,8 +173,7 @@ export class BackgroundRestart {
       try { agent ??= (await client.fetchAgent(agentId))?.agent; } catch { continue; } // Can't be read now: it keeps waiting.
       // Paseo can list a session late while it loads, and shows one that is only being opened as initializing.
       if (agent ? agent.status === "initializing" : now - noted.restartAt <= LOADING_MS) continue;
-      if (!agent || agent.archivedAt || !["closed", "idle"].includes(agent.status) || agent.provider !== noted.provider ||
-        (agent.lastUserMessageAt ?? null) !== noted.lastUserMessageAt || agent.pendingPermissions?.length || held(agentId)) delete waiting.sessions[agentId];
+      if (!agent || agent.archivedAt || !["closed", "idle"].includes(agent.status) || this.movedOn(agent, noted) || agent.pendingPermissions?.length || held(agentId)) delete waiting.sessions[agentId];
       else ready.push(agentId);
     }
     if (now >= waiting.nextWakeAt && ready.length > 0) {

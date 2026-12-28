@@ -1,7 +1,7 @@
 import "./test-tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_RECENT_MS, BackgroundRestart, backgroundRestartText, WAKE_GAP_MS, WAKES_PER_PASS } from "./server/guard/background-restart.ts";
@@ -199,3 +199,31 @@ test("a daemon that lists no background work does nothing", async t => {
   assert.doesNotMatch(await readFile(join(dir, "background-restart.json"), "utf8"), /waiting/);
   assert.deepEqual(sent, []);
 });
+
+/** The Stop hook's record, as `recordTurnEnd` writes it. */
+async function turnEnd(dir: string, at: number, background = true) {
+  const folder = join(dir, "plugin-data", "smart-session", "turn-ends");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "a.json"), JSON.stringify({ at: new Date(at).toISOString(), cacheTtl: null, background, tokens: 1 }));
+}
+
+test("work started after the last pass is covered too: the Stop hook's record names the session", async t => {
+  // A host out of memory runs no pass for minutes before it goes down (16 of them on 2026-12-28).
+  const h = await jobs(t, []);
+  await h.pass("one", "running");
+  await turnEnd(h.dir, base + WAKE_GAP_MS + 1_000);
+  await h.restart();
+  assert.equal(h.world.sent.length, 1, "once, also across a later restart");
+  assert.match(h.world.sent[0].text, /^Paseo restarted while .* so they were stopped\. Check how far/);
+});
+
+for (const change of ["ended before the last pass", "ended with nothing running", "ended another turn since"] as const) {
+  test(`the Stop hook's record doesn't wake a session that ${change}`, async t => {
+    const h = await jobs(t, []);
+    await h.pass("one", "running");
+    await turnEnd(h.dir, base + (change === "ended before the last pass" ? 0 : WAKE_GAP_MS + 1_000), change !== "ended with nothing running");
+    if (change === "ended another turn since") { await h.pass("two", "closed"); await turnEnd(h.dir, base + 2 * WAKE_GAP_MS + 1_000); }
+    await h.restart();
+    assert.deepEqual(h.world.sent, []);
+  });
+}

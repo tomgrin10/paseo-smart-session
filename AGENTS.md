@@ -705,7 +705,9 @@
   provider subagents or background jobs (`listAgentBackgroundWork`, read only while `backgroundWork` counts any; ids
   starting `heartbeat:` or `daemon:` are Paseo's own and come back with it, so they never count) in
   `session-guard/background-restart.json` with the daemon identity; the first pass under a new
-  identity moves each one noted within `BACKGROUND_RECENT_MS` (12 h: the note is as old as the outage, and a stalled host that then rebooted took 24 minutes) to `waiting` in that file. One whose last user
+  identity moves each one noted within `BACKGROUND_RECENT_MS` (12 h: the note is as old as the outage, and a stalled host that then rebooted took 24 minutes) to `waiting` in that file. Work
+  started after the last pass (`passAt`, about a minute exact) is in no note, so a Stop hook record written since then
+  with work still running (`turn-ends/`, `endedSince`) counts like one, without the names. One whose last user
   message, provider and archive state are unchanged, with no pending permission and no hold, then gets
   `backgroundRestartText` once, which names what died. At most `WAKES_PER_PASS` (3) per pass, `WAKE_GAP_MS` (30 s) apart,
   the first one gap after the restart: about 20 agents starting at once stalled a host for minutes. The rest wait on
