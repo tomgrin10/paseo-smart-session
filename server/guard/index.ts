@@ -42,6 +42,8 @@ import { sharedDaemon } from "../daemon.ts";
 import { freshestUsage } from "../store.ts";
 import { readTurnEnd } from "../hooklib/turn-end.mjs";
 import type { Connect, GuardClient } from "./client.ts";
+import { BackgroundRestart } from "./background-restart.ts";
+import { RestartWatch } from "./restart-watch.ts";
 import { Engine, type ReadAccounts } from "./engine.ts";
 import { WorkspaceLabels } from "./labels.ts";
 import { LinuxProcessControl, type ProcessControl } from "./processes.ts";
@@ -93,6 +95,7 @@ export interface GuardDependencies {
   processes?: ProcessControl;
   readAccounts?: ReadAccounts;
   transient?: Pick<RecoveryOptions, "now" | "schedule" | "log">;
+  restartWatch?: { schedule: (callback: () => void, delay: number) => () => void };
   /** Cross-plugin calls (tests stand in for Follow-up here). */
   callPlugin?: CallPlugin;
 }
@@ -171,7 +174,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     const snapshot = await readZeroSub();
     return snapshot ? accountView(snapshot, usage, policy, Date.now()) : null;
   });
-  const engine = new Engine(store, readPolicy, connect, Date.now, options.processes ?? new LinuxProcessControl(), publish, readUsage, readAccounts);
+  const processes = options.processes ?? new LinuxProcessControl();
+  const engine = new Engine(store, readPolicy, connect, Date.now, processes, publish, readUsage, readAccounts);
   // Seam C: the guard asks ZeroSub to move a session at its threshold (`Engine.askMove`).
   engine.zerosubPluginId = () => zerosubInstallId();
   // `idle-jobs-run` on a daemon whose listing has no `backgroundWork`: the Stop hook's record of the last turn end.
@@ -184,6 +188,14 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     // Independent ownership keeps quota pausing off by default, with no idle timer.
     claim: () => new Store(join(store.directory, "transient-recovery")).lock(),
   });
+  // `background-restart` while quota pausing is off; with it on, the engine's pass does it.
+  const restartWatch = new RestartWatch(
+    new BackgroundRestart(store.directory, Date.now, (line) => console.log(`[smart-session] guard ${line}`)), connect, {
+      ...options.restartWatch,
+      daemonIdentity: async () => processes.daemonIdentity?.(),
+      held: async () => { const { pauses } = await store.read(); return (agentId) => pauses.some((p) => p.agentId === agentId && isPending(p)); },
+      claim: () => new Store(join(store.directory, "background-restart")).lock(),
+    });
   const labels = new WorkspaceLabels(store, (work) => engine.exclusive(work), connect, readPolicy);
 
   let governor: Governor = "off";
@@ -261,6 +273,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     } catch {
       settingsError = "The Pause at the limit settings are invalid. Reset them in Smart Session settings.";
     }
+    // Before the engine's pass, which writes the same file.
+    if (policy !== null) await restartWatch.set(!stopped && !policy.enabled && policy.retryTransientErrors);
     if (!policy?.enabled && governor !== "active") {
       governor = "off";
       lockError = null;
@@ -497,10 +511,12 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     removeTurnStarted();
     removeTurnEnded();
     const recoveryStopped = recovery.stop();
+    const watchStopped = restartWatch.set(false);
     disposed = true;
     await Promise.allSettled([...open].map((client) => client.close()));
     await recoveryStopped.catch(() => undefined);
     await current?.catch(() => undefined);
+    await watchStopped.catch(() => undefined);
     await own?.close();
     try {
       // Only the owner may touch suspended workers: a deferring process must leave the

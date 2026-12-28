@@ -1,7 +1,7 @@
 import "./test-tmp.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_RECENT_MS, BackgroundRestart, backgroundRestartText, WAKE_GAP_MS, WAKES_PER_PASS } from "./server/guard/background-restart.ts";
@@ -108,7 +108,15 @@ test("a session that moved on while it waited is not woken; one listed late or b
   assert.deepEqual(h.sent.map(s => s.id).sort(), ["s0", "s1", "s10", "s11", "s2", "s3", "s4", "s8", "s9"]);
 });
 
-test("what waits is dropped once no pass looked for ten minutes", async t => {
+test("a long outage still wakes them: the host stalled out of memory and then rebooted", async t => {
+  // 2026-12-28: the last pass ran at 07:34, the host rebooted at 07:50 and the next pass ran at 07:59.
+  const h = await twelve(t);
+  assert.equal(await h.step("two", 25 * 60_000), 0, "none while Paseo is still loading");
+  for (let i = 0; i < 4; i++) await h.step("two");
+  assert.deepEqual(h.sent.map(s => s.id), h.ids);
+});
+
+test("what waits is dropped once no pass looked for twelve hours", async t => {
   const h = await twelve(t);
   await h.step("two"); await h.step("two");
   assert.equal(await h.step("two", BACKGROUND_RECENT_MS + 1), 0);
@@ -128,7 +136,7 @@ for (const change of ["finished", "running", "message", "archived", "held", "sta
     if (change === "archived") a.archivedAt = "2026-10-06T10:01:00Z";
     if (change === "permission") { a.status = "idle"; a.pendingPermissions = [{}]; }
     if (change === "provider") a.provider = "codex";
-    const restart = change === "stale" ? base + 11 * 60_000 : base;
+    const restart = change === "stale" ? base + BACKGROUND_RECENT_MS + 1 : base;
     for (const at of [0, WAKE_GAP_MS, 2 * WAKE_GAP_MS]) { h.time(restart + at); await h.pass("boot:daemon-two", change === "held" ? () => true : undefined); }
     assert.deepEqual(h.sent, []);
   });
@@ -191,3 +199,31 @@ test("a daemon that lists no background work does nothing", async t => {
   assert.doesNotMatch(await readFile(join(dir, "background-restart.json"), "utf8"), /waiting/);
   assert.deepEqual(sent, []);
 });
+
+/** The Stop hook's record, as `recordTurnEnd` writes it. */
+async function turnEnd(dir: string, at: number, background = true) {
+  const folder = join(dir, "plugin-data", "smart-session", "turn-ends");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "a.json"), JSON.stringify({ at: new Date(at).toISOString(), cacheTtl: null, background, tokens: 1 }));
+}
+
+test("work started after the last pass is covered too: the Stop hook's record names the session", async t => {
+  // A host out of memory runs no pass for minutes before it goes down (16 of them on 2026-12-28).
+  const h = await jobs(t, []);
+  await h.pass("one", "running");
+  await turnEnd(h.dir, base + WAKE_GAP_MS + 1_000);
+  await h.restart();
+  assert.equal(h.world.sent.length, 1, "once, also across a later restart");
+  assert.match(h.world.sent[0].text, /^Paseo restarted while .* so they were stopped\. Check how far/);
+});
+
+for (const change of ["ended before the last pass", "ended with nothing running", "ended another turn since"] as const) {
+  test(`the Stop hook's record doesn't wake a session that ${change}`, async t => {
+    const h = await jobs(t, []);
+    await h.pass("one", "running");
+    await turnEnd(h.dir, base + (change === "ended before the last pass" ? 0 : WAKE_GAP_MS + 1_000), change !== "ended with nothing running");
+    if (change === "ended another turn since") { await h.pass("two", "closed"); await turnEnd(h.dir, base + 2 * WAKE_GAP_MS + 1_000); }
+    await h.restart();
+    assert.deepEqual(h.world.sent, []);
+  });
+}

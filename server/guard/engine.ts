@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { guardSend, type Connect, type GuardClient } from "./client.ts";
+import { guardSend, openAgents, type Connect, type GuardClient } from "./client.ts";
 import type { Store } from "./store.ts";
 import type { ProcessControl } from "./processes.ts";
 import type { PublishTimeline } from "./timeline.ts";
@@ -32,12 +32,6 @@ const short = (id: string) => id.slice(0, 8);
 const protectionWord = (override: boolean | undefined) => (override === undefined ? "default" : override ? "on" : "off");
 
 /** Shown while a session is held in the foreground because its provider process couldn't be confirmed as its own. */
-/**
- * What a pass lists (`pass-costs-the-open-agents`): the agents that are open. A closed one can't run a turn, so a pass
- * needs only those a hold is about, and reads them by id. Root cause (2026-12-25): every 15 s it listed every agent there
- * ever was, megabytes on a host with many closed ones, for a handful of open ones.
- */
-const OPEN_STATUSES: readonly Agent["status"][] = ["initializing", "idle", "running", "error"];
 /** Paseo's idle runtime collector unloads a session after this long without activity (fixed in 0.18). */
 const IDLE_RUNTIME_COLLECT_MS = 60 * 60_000;
 /**
@@ -739,16 +733,7 @@ export class Engine {
     if (released) await this.save(state);
     if (!policy.enabled) return;
     await this.connect(async client => {
-      const agents: Agent[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await client.fetchAgents({ filter: { statuses: OPEN_STATUSES }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
-        agents.push(...page.entries.map(e => e.agent));
-        if (!page.pageInfo?.hasMore) break;
-        const next = page.pageInfo.nextCursor;
-        if (!next || next === cursor) throw new Error("Agent pagination did not advance.");
-        cursor = next;
-      } while (!this.stopped);
+      const agents = await openAgents(client, () => this.stopped);
       // The closed ones a hold or an unattended stop is about, one by one. One that can't be read now is left as it is
       // until the next pass: not being able to ask is never "gone".
       const unread = new Set<string>();
