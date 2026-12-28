@@ -6,7 +6,7 @@ import { contributeSessionMcp } from "./server/session-mcp.ts";
 import { contributeHistoryShed } from "./server/history-shed-host.ts";
 import { contributeUsageSource, usageCards } from "./server/usage-source.ts";
 import { LogRing } from "./server/report-issue/diagnostics.ts";
-import { smartSessionReporter } from "./server/report-issue-adapter.ts";
+import { smartSessionReporter, type NamesPaseo } from "./server/report-issue-adapter.ts";
 import { reportTargets, sendReport, type ReportPaseo } from "./server/report-send.ts";
 import { reportIssueRpc, reportLinkRpc, reportSendRpc, reportTargetsRpc } from "./shared/report-issue.ts";
 import { budgetPool, shownSubscriptions, subscriptionsView } from "./server/subscriptions.ts";
@@ -379,23 +379,16 @@ function contributeFull(server: PluginServerContext): () => void {
 function contributeReport(server: PluginServerContext, invoke: Invoke): () => void {
   const logs = new LogRing();
   const restoreConsole = logs.capture("[smart-session]");
-  // The host's API from the latest call: the reporter outlives one call (its plans), the handlers' context doesn't.
-  let paseo: PluginHandlerContext["paseo"] | null = null;
-  const seen = (context: PluginHandlerContext) => { paseo = context.paseo; return context.paseo as unknown as ReportPaseo; };
+  // Each handler passes on its own `context.paseo` and nothing keeps it (`host-api-inside-its-call`).
   const report = smartSessionReporter({
-    call: (method, input) => invoke(method, input ?? {}, { paseo } as never),
-    directory: async () => {
-      if (!paseo) return { workspaces: [], agentTitles: [] };
-      const api = paseo as unknown as { workspaces: { list(): Promise<{ entries: { name?: string; title?: string | null; projectDisplayName?: string; projectRootPath?: string }[] }> }; agents: { list(): Promise<{ entries: { agent: { title?: string | null } }[] }> } };
-      const [workspaces, agents] = await Promise.all([api.workspaces.list().then((r) => r.entries).catch(() => []), api.agents.list().then((r) => r.entries).catch(() => [])]);
-      return { workspaces, agentTitles: agents.map((e) => e.agent.title).filter((t): t is string => !!t) };
-    },
+    // These handlers read Smart Session's own state; none of them uses the host's API.
+    call: (method, input) => invoke(method, input ?? {}, {} as never),
     logs,
     startedAt: Date.now(),
   });
-  server.handle(reportIssueRpc, async ({ agentId, input }, context) => { seen(context); return report.reporter.run(agentId, input); });
-  server.handle(reportTargetsRpc, async (at, context) => reportTargets(seen(context), at));
-  server.handle(reportSendRpc, async (input, context) => sendReport(seen(context), input));
-  server.handle(reportLinkRpc, async ({ kind, text }) => ({ url: (await report.manualLink(kind, text)).url }));
+  server.handle(reportIssueRpc, async ({ agentId, input }, context) => report.run(context.paseo as unknown as NamesPaseo, agentId, input));
+  server.handle(reportTargetsRpc, async (at, context) => reportTargets(context.paseo as unknown as ReportPaseo, at));
+  server.handle(reportSendRpc, async (input, context) => sendReport(context.paseo as unknown as ReportPaseo, input));
+  server.handle(reportLinkRpc, async ({ kind, text }, context) => ({ url: (await report.manualLink(context.paseo as unknown as NamesPaseo, kind, text)).url }));
   return restoreConsole;
 }

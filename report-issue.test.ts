@@ -5,9 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { AGENT_SCOPED, REPORT_DESCRIPTION, agentTools } from "./server/agent-tools.mjs";
-import { ghApi, githubRepo, reportPrompt, smartSessionReportConfig, stateSection, type SmartSessionReportDeps } from "./server/report-issue-adapter.ts";
+import { ghApi, githubRepo, reportPrompt, smartSessionReporter, stateSection, type NamesPaseo, type SmartSessionReportDeps } from "./server/report-issue-adapter.ts";
 import { LogRing } from "./server/report-issue/diagnostics.ts";
-import { MAX_DESCRIPTION, Reporter, reportInputSchema, reportToolDescription } from "./server/report-issue/index.ts";
+import { MAX_DESCRIPTION, reportInputSchema, reportToolDescription } from "./server/report-issue/index.ts";
 import { Redactor } from "./server/report-issue/redact.ts";
 import { reportTargets, sendReport, type ReportPaseo } from "./server/report-send.ts";
 import { REPORT_REPO } from "./shared/report-issue.ts";
@@ -19,6 +19,13 @@ import { REPORT_REPO } from "./shared/report-issue.ts";
  */
 
 const ALICE = "alice@example.com";
+
+/** What Paseo answers a handler: one workspace and one agent whose names must not leave. */
+const named = (over: Partial<NamesPaseo> = {}): NamesPaseo => ({
+  workspaces: { list: async () => ({ entries: [{ name: "Billing retries", projectDisplayName: "app", projectRootPath: "/work/app" }] }) },
+  agents: { list: async () => ({ entries: [{ agent: { title: "Fix the checkout flow" } }] }) },
+  ...over,
+});
 
 /** Smart Session's RPCs as the adapter reads them, with an account named by its email (ZeroSub can do that). */
 function deps(extra: Partial<SmartSessionReportDeps> = {}): SmartSessionReportDeps {
@@ -34,7 +41,6 @@ function deps(extra: Partial<SmartSessionReportDeps> = {}): SmartSessionReportDe
   logs.push("error", `ZeroSub account ${ALICE} refused the reading for acme/app`);
   return {
     call: async (method) => { if (!(method in answers)) throw new Error(`no ${method}`); return answers[method]; },
-    directory: async () => ({ workspaces: [{ name: "Billing retries", projectDisplayName: "app", projectRootPath: "/work/app" }], agentTitles: ["Fix the checkout flow"] }),
     remote: async (dir) => (dir === "/work/app" ? "git@github.com:acme/app.git" : null),
     logs,
     startedAt: Date.parse("2026-11-12T08:00:00Z"),
@@ -56,8 +62,8 @@ test("report-issue-never-carries-secrets: Smart Session's state rows name no acc
 });
 
 test("report-issue-never-carries-secrets: the dry run of a Smart Session bug strips emails, the hostname, home and private repos", async () => {
-  const reporter = new Reporter(smartSessionReportConfig(deps()));
-  const dry = await reporter.run("agent-1", { kind: "bug", fields: {
+  const reporter = smartSessionReporter(deps());
+  const dry = await reporter.run(named(), "agent-1", { kind: "bug", fields: {
     title: "Session Guard held acme/app after the reset",
     what_happened: `The pill stayed amber; ZeroSub showed ${ALICE}. Logs in ${homedir()}/.paseo on ${hostname()}.`,
     steps: ["Turn on Pause at the limit", "Hit the 5-hour limit"], expected: "It continues after the reset.", actual: "It stays held.",
@@ -72,9 +78,27 @@ test("report-issue-never-carries-secrets: the dry run of a Smart Session bug str
   assert.match(String(dry.body), /Recent warnings and errors/);
   assert.match(String(dry.redacted), /email/);
   // Without a GitHub sign-in, confirm hands back a prefilled link to Smart Session's repository and posts nothing.
-  const out = await reporter.run("agent-1", { confirm: true, planId: dry.planId });
+  const out = await reporter.run(named(), "agent-1", { confirm: true, planId: dry.planId });
   assert.equal(out.filed, false);
   assert.ok(String(out.url).startsWith(`https://github.com/${REPORT_REPO}/issues/new?`));
+});
+
+test("no-report-without-its-names: every draft and link reads the names with its own call's API, and a failed read refuses", async () => {
+  const reporter = smartSessionReporter(deps());
+  const typed = "Billing retries stops when Fix the checkout flow runs in acme/app";
+  const fields = { title: "It stops", what_happened: typed, steps: ["Run it"], expected: "It runs.", actual: "It stops." };
+  const link = async (paseo: NamesPaseo) => decodeURIComponent((await reporter.manualLink(paseo, "bug", typed)).url.replace(/\+/g, " "));
+  // The first call of all is the link; nothing was read before it.
+  const url = await link(named());
+  for (const leak of ["Billing retries", "Fix the checkout flow", "acme/app"]) assert.ok(!url.includes(leak), `${leak} leaked`);
+  // Paseo 0.23 closed the API: refuse, even though an earlier call had names.
+  const closed = async (): Promise<never> => { throw new Error("Plugin call scope ended"); };
+  for (const paseo of [named({ workspaces: { list: closed } }), named({ agents: { list: closed } })]) {
+    await assert.rejects(link(paseo), /nothing was prepared: Plugin call scope ended/);
+    await assert.rejects(reporter.run(paseo, "agent-1", { kind: "bug", fields }), /nothing was prepared/);
+  }
+  // The steps carry no words of the report, so they need no names.
+  assert.equal((await reporter.run(named({ agents: { list: closed } }), "agent-1", { kind: "bug" })).stage, "procedure");
 });
 
 test("report-issue-never-carries-secrets: the vendored Redactor turns an account email into <email>", () => {

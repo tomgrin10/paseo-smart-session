@@ -4,6 +4,13 @@ import type { LogRing } from "./report-issue/diagnostics.ts";
 import { REPORT_REPO, REPORT_TOOL } from "../shared/report-issue.ts";
 import { PLUGIN_VERSION } from "../shared/version.ts";
 
+type NamedWorkspace = { name?: string | null; title?: string | null; projectDisplayName?: string | null; projectRootPath?: string | null };
+/** The part of the calling handler's Paseo API that names things. */
+export type NamesPaseo = {
+  workspaces: { list(): Promise<{ entries: NamedWorkspace[] }> };
+  agents: { list(): Promise<{ entries: { agent: { title?: string | null } }[] }> };
+};
+
 /**
  * Smart Session's adapter for the shared Report-an-issue module (server/report-issue/, vendored from paseo-plugin-kit;
  * docs/report-issue.md): its repository, its tool name, and what it knows about itself for the diagnostics block and
@@ -15,8 +22,6 @@ import { PLUGIN_VERSION } from "../shared/version.ts";
 export type SmartSessionReportDeps = {
   /** This plugin's RPC handlers, in-process (settings, guard status, subscriptions, install). Best effort. */
   call: (method: string, input?: unknown) => Promise<unknown>;
-  /** Workspaces and agents Paseo knows, for redaction (their titles and git remotes). Metadata only. */
-  directory: () => Promise<{ workspaces: { name?: string | null; title?: string | null; projectDisplayName?: string | null; projectRootPath?: string | null }[]; agentTitles: string[] }>;
   logs: LogRing;
   startedAt: number;
   github?: ReportGithub;
@@ -112,19 +117,27 @@ export async function stateSection(d: SmartSessionReportDeps): Promise<Diagnosti
   return { title: "Smart Session state", level: "state", rows };
 }
 
-/** Names Smart Session can see that may be private: workspace, project and agent titles, and GitHub repositories. */
-export async function redaction(d: SmartSessionReportDeps): Promise<RedactionContext> {
-  const dir = await d.directory().catch(() => ({ workspaces: [], agentTitles: [] }));
+/**
+ * Names Smart Session can see that may be private: workspace, project and agent titles, and GitHub repositories.
+ *
+ * Invariant (`no-report-without-its-names`): they are read with the calling handler's own Paseo API, before anything
+ * else, and a failed read refuses the report. Root cause (2026-12-28): the reporter kept the API of an earlier call;
+ * Paseo 0.23 closes it when that call returns or passes its 30 s, the failed reads counted as "no names", and a draft
+ * or an Open on GitHub link kept every private title.
+ */
+export async function redaction(paseo: NamesPaseo, remoteOf: (dir: string) => Promise<string | null> = gitRemote): Promise<RedactionContext> {
+  const [workspaces, agents] = await Promise.all([paseo.workspaces.list(), paseo.agents.list()]).catch((error: unknown) => {
+    throw new Error(`Couldn't read the names to keep out of the report, so nothing was prepared: ${error instanceof Error ? error.message : String(error)}. Try again.`);
+  });
   const titles = new Set<string>();
-  for (const w of dir.workspaces) for (const t of [w.name, w.title, w.projectDisplayName]) if (t) titles.add(t);
-  for (const t of dir.agentTitles) titles.add(t);
-  const roots = [...new Set(dir.workspaces.map((w) => w.projectRootPath).filter((p): p is string => !!p))].slice(0, 30);
-  const remote = d.remote ?? gitRemote;
-  const repos = (await Promise.all(roots.map((r) => remote(r).catch(() => null)))).map(githubRepo).filter((r): r is string => !!r);
+  for (const w of workspaces.entries) for (const t of [w.name, w.title, w.projectDisplayName]) if (t) titles.add(t);
+  for (const { agent } of agents.entries) if (agent.title) titles.add(agent.title);
+  const roots = [...new Set(workspaces.entries.map((w) => w.projectRootPath).filter((p): p is string => !!p))].slice(0, 30);
+  const repos = (await Promise.all(roots.map((r) => remoteOf(r).catch(() => null)))).map(githubRepo).filter((r): r is string => !!r);
   return { privateRepos: [...new Set(repos)], privateTitles: [...titles] };
 }
 
-export function smartSessionReportConfig(d: SmartSessionReportDeps): ReportPluginConfig {
+export function smartSessionReportConfig(d: SmartSessionReportDeps, names: () => RedactionContext): ReportPluginConfig {
   return {
     name: "Smart Session", repo: REPORT_REPO, toolName: REPORT_TOOL, assetsFolder: "smart-session",
     github: d.github ?? ghApi(),
@@ -132,18 +145,28 @@ export function smartSessionReportConfig(d: SmartSessionReportDeps): ReportPlugi
       const [env, state] = await Promise.all([environment({ clis: [["Paseo CLI", "paseo", ["--version"]], ["Claude Code", "claude", ["--version"]], ["Codex", "codex", ["--version"]]] }), stateSection(d)]);
       return { sections: [versionsSection(), env, state], logs: d.logs.recent(20) };
     },
-    redaction: () => redaction(d),
+    redaction: async () => names(),
     now: d.now,
   };
 }
 
 export function smartSessionReporter(d: SmartSessionReportDeps) {
-  const config = smartSessionReportConfig(d);
+  // The newest list, always a whole one: calls that overlap may share it.
+  let names: RedactionContext = {};
+  const config = smartSessionReportConfig(d, () => names);
   const reporter = new Reporter(config);
   return {
-    reporter,
+    async run(paseo: NamesPaseo, caller: string, input: unknown) {
+      // Only a draft carries words to redact; the steps and the confirm don't.
+      const { fields, confirm } = (input ?? {}) as { fields?: unknown; confirm?: unknown };
+      if (fields && !confirm) names = await redaction(paseo, d.remote);
+      return reporter.run(caller, input);
+    },
     /** The sheet's Open on GitHub (no agent to send to): a prefilled link with the redacted versions block. */
-    manualLink: (kind: ReportKind, text: string) => manualIssueLink({ ...config, diagnostics: async () => ({ sections: [versionsSection(), await environment({ clis: [] })] }) }, kind, text),
+    async manualLink(paseo: NamesPaseo, kind: ReportKind, text: string) {
+      names = await redaction(paseo, d.remote);
+      return manualIssueLink({ ...config, diagnostics: async () => ({ sections: [versionsSection(), await environment({ clis: [] })] }) }, kind, text);
+    },
   };
 }
 
