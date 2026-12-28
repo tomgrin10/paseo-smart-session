@@ -54,6 +54,9 @@ export function HistoryShedSection({ enabled, thresholds, saving, onToggle }: {
               })} />
             : <SettingsAction key={plan.agentId} label={name} hint={line} actionLabel="" disabled onPress={() => undefined} />;
         })}
+        {status.data?.candidatesError
+          ? <SettingsAction label="Agents to move" actionLabel="" disabled onPress={() => undefined} hint={`Couldn't read Paseo's agents: ${status.data.candidatesError}`} />
+          : null}
         {(status.data?.candidates ?? []).map((agent) => {
           const name = agent.title ?? `Agent ${agent.agentId.slice(0, 8)}`;
           return <SettingsAction key={agent.agentId} label={name} actionLabel="Move now" disabled={saving}

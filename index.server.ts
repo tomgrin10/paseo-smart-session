@@ -64,6 +64,7 @@ import "./server/recorder.ts";
 import { queue, turnEnded } from "./server/governor.ts";
 import { chatNotice } from "./server/full.ts";
 import { undisposedForRequest, unmappedForRequest } from "./server/unmapped-items.ts";
+import { hostApi } from "./server/host-api.ts";
 // Same again: this one registers the plugin's hooks with Claude Code on load. The
 // `Stop` hook is what asks a session to compact itself, so an install without it
 // reports "on" and does nothing at all.
@@ -354,16 +355,13 @@ export default function contribute(host: PluginServerContext) {
 
 /**
  * A full conversation is compacted when its turn fails (`never-stuck-full`), and what a person has to know about a
- * compaction is a row in the chat. Only an RPC handler receives the API that can append one, so the plugin calls itself
- * once to get it.
+ * compaction is a row in the chat, appended through `server/host-api.ts`.
  */
 function contributeFull(server: PluginServerContext): () => void {
-  let paseo: PluginHandlerContext["paseo"] | null = null;
-  server.handle(compactionNoticeRuntime, (_, context) => { paseo = context.paseo; return { ok: true }; });
+  const api = hostApi(() => withDaemon(async (client) => { await client.invokePluginRpc?.("smart-session", compactionNoticeRuntime.name, {}); }));
+  server.handle(compactionNoticeRuntime, api.serve);
   chatNotice.write = async (agentId, id, text) => {
-    if (paseo === null) await withDaemon(async (client) => { await client.invokePluginRpc?.("smart-session", compactionNoticeRuntime.name, {}); });
-    if (paseo === null) throw new Error("Plugin runtime API is unavailable.");
-    await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id, kind: COMPACTION_NOTICE_KIND, version: 1, data: { text, at: new Date().toISOString() } });
+    await api.run(async (paseo) => { await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id, kind: COMPACTION_NOTICE_KIND, version: 1, data: { text, at: new Date().toISOString() } }); });
   };
   // Never awaited: a compaction sent from here starts a turn of the same agent.
   const removeTurnEnded = server.on("agent.turn_ended", (event) => turnEnded(event.agent.id, event.outcome.kind === "failed" ? event.outcome.error.message : null));

@@ -1307,6 +1307,10 @@ records before that point move into a backup and the transcript keeps the rest, 
   same file path; the chain Claude loads (leaf back to the newest boundary, with the preserved segment relinked) is
   byte-for-byte what it was. `planCut` (`shared/history-shed.ts`) recomputes the chain on the planned result and
   refuses on any difference.
+- **Invariant (`shed-asks-the-daemon`): the agent's saved session comes from the daemon** (`persistence` on the agent it
+  returns), never from Paseo's files: 0.23.0 moved those into its database, and every move stopped without a word. An
+  agent the daemon doesn't know, or no answer, is an error that is logged or shown and changes nothing. The open hook
+  waits 5 s for the answer. Tests: `history-shed-daemon.test.ts`, which runs without an `agents` folder.
 - **Opt-in only.** `shedHistory` is true only when the stored value is exactly `true`. No migration, default flip or
   prompt turns it on; fresh installs and upgrades stay off (`history-shed.test.ts`). Codex and other providers are
   never touched.
@@ -1390,8 +1394,8 @@ records before that point move into a backup and the transcript keeps the rest, 
   transcript, by stat) and `rollbackPending` per plan. A canary checks both are empty first.
 - The gain is load time and chat length. Disk use goes up by the moved part, because the copy stays.
 - Runs log to `history-shed/runs-YYYY-MM.jsonl`, plans live in `history-shed/plans/<agentId>/`.
-- The chat row goes through the host API only an RPC handler receives (the plugin calls its own status RPC once, as the
-  guard does). `notedAt` records it; a commit that outlived its process gets the row at the next open. Paseo keeps a
+- The chat row goes through the host API only an RPC handler receives (`server/host-api.ts`, `host-api-inside-its-call`:
+  used only while that handler runs, since Paseo 0.23 closes it after; the guard and the compaction notices do the same). `notedAt` records it; a commit that outlived its process gets the row at the next open. Paseo keeps a
   Claude agent's plugin rows in memory only, so the row is gone after a daemon restart; the settings list is the record.
 
 ## Chat timeline

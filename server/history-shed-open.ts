@@ -61,7 +61,8 @@ export function openHandler(deps: OpenDeps) {
     const newest = plans.find((p) => p.state !== "discarded");
     if (!newest) return;
     const session = await deps.session(request.agentId);
-    if (!session || session.sessionId !== newest.sessionId) return;
+    if (!session) { await logRun(env, { event: "refused", agentId: request.agentId, why: "no-session" }); return; }
+    if (session.sessionId !== newest.sessionId) return;
     if (newest.overranAt) {
       // Paseo canceled the last open that worked on it: leave the files alone this time.
       await clearOverrun(env, newest);
