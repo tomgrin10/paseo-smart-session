@@ -266,7 +266,7 @@ export function makeSettings(client: PluginClientContext) {
                 ? "This Paseo shows an amber Held badge with the time on the workspace row instead (Show menu in the sidebar). This label is for older Paseo versions."
                 : "An amber Held label in the sidebar until every session in the workspace continues."}
                 value={guard.values.workspaceLabels} disabled={guardBusy || !guard.values.enabled} onValueChange={(workspaceLabels) => changeGuard({ workspaceLabels }, workspaceLabels ? "Paused workspaces are labelled" : "No workspace labels")} />
-              <SettingsSwitch label="Retry transient API errors" hint="On by default, even with quota pausing off. Retries interrupted work after 1, 3, then 10 minutes, at most three times. Idle and closed sessions stay asleep."
+              <SettingsSwitch label="Retry transient API errors" hint="On by default, even with quota pausing off. Retries interrupted work after 1, 3, then 10 minutes, at most three times. After a Paseo restart, it also wakes a session whose background jobs died."
                 value={guard.values.retryTransientErrors} disabled={guardBusy} onValueChange={(retryTransientErrors) => changeGuard({ retryTransientErrors }, retryTransientErrors ? "Transient API errors retry automatically" : "Transient API errors wait for you")} />
               <SettingsAction label="Held sessions and exceptions" hint={listHint} actionLabel="Open" onPress={openPaused} />
             </SettingsCard>}

@@ -63,6 +63,17 @@ export class BackgroundRestart {
     await writeFile(temp, JSON.stringify(saved));
     await rename(temp, this.file);
   }
+  /** Whether there is anything to do or to note: something noted before, or an idle session with work running now. */
+  async matters(client: GuardClient, agents: readonly Agent[]): Promise<boolean> {
+    const saved = await this.read();
+    if (saved.waiting || Object.keys(saved.sessions).length > 0) return true;
+    for (const agent of agents) {
+      if (agent.status !== "idle" || agent.archivedAt) continue;
+      const running = await this.running(client, agent).catch(() => null);
+      if (running && (running.agents.length > 0 || running.jobs.length > 0)) return true;
+    }
+    return false;
+  }
   /**
    * One pass. `daemon` identifies the running daemon (it changes on every restart); `held` says
    * whether Session Guard holds the session, which then continues it itself.

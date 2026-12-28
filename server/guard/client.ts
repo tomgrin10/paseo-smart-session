@@ -31,6 +31,27 @@ export interface GuardClient {
 
 export type Connect = <T>(work: (client: GuardClient) => Promise<T>) => Promise<T>;
 
+/**
+ * What a pass lists (`pass-costs-the-open-agents`): the agents that are open. A closed one can't run a turn, so a pass
+ * needs only those a hold is about, and reads them by id. Root cause (2026-12-25): every 15 s it listed every agent there
+ * ever was, megabytes on a host with many closed ones, for a handful of open ones.
+ */
+const OPEN_STATUSES: readonly Agent["status"][] = ["initializing", "idle", "running", "error"];
+
+export async function openAgents(client: GuardClient, stopped: () => boolean): Promise<Agent[]> {
+  const agents: Agent[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.fetchAgents({ filter: { statuses: OPEN_STATUSES }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+    agents.push(...page.entries.map((entry) => entry.agent));
+    if (!page.pageInfo?.hasMore) break;
+    const next = page.pageInfo.nextCursor;
+    if (!next || next === cursor) throw new Error("Agent pagination did not advance.");
+    cursor = next;
+  } while (!stopped());
+  return agents;
+}
+
 /** The one way Session Guard sends an agent a message: queued, so it never replaces a turn (`sends-never-replace`). */
 export async function guardSend(client: GuardClient, agentId: string, text: string, messageId: string): Promise<void> {
   await sendQueued((activeTurnBehavior) => client.sendMessage(agentId, text, { messageId, activeTurnBehavior }), "steer");

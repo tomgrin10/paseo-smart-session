@@ -710,9 +710,12 @@
   `backgroundRestartText` once, which names what died. At most `WAKES_PER_PASS` (3) per pass, `WAKE_GAP_MS` (30 s) apart,
   the first one gap after the restart: about 20 agents starting at once stalled a host for minutes. The rest wait on
   disk through a reload or another restart. Each is journaled before its send, so a crash mid-send never sends twice.
-  It runs only in a guard pass, so only with **Pause at the limit** on: with it off there is no timer to note from. A close with no new identity (the idle collector) never sends, and a
+  With **Pause at the limit** off there is no guard pass, so `RestartWatch` (`server/guard/restart-watch.ts`) runs this
+  alone every `WATCH_MS` (60 s) on the open agents: same file, a lock of its own under `background-restart/`, taken with
+  the first note, so a host with no background work gets neither. Only one of the two runs at a time: `pass` in
+  `server/guard/index.ts` waits for the watch to stop before the engine's pass. A close with no new identity (the idle collector) never sends, and a
   session seen running is dropped (resumeOnStartup's). Tests: `background-restart.test.ts`, and the wiring in
-  `guard-engine.test.ts`.
+  `guard-engine.test.ts` and `restart-watch.test.ts`.
 - **Invariant: a transient API error never strands a working agent; nothing dormant is woken.**
   `retryTransientErrors` is on by default and independent of quota pausing. Only a matching live
   turn-start/failed-turn pair establishes unfinished work. `shared/guard/transient.ts` owns ordered
