@@ -1,0 +1,2 @@
+- **Move old history aside** works on Paseo 0.23, where it stopped without a word. If Paseo's agents can't be read, the settings page now says so and nothing is moved.
+- On Paseo 0.23, the chat again shows when Session Guard pauses an agent and what happened to a compaction. Those rows were missing there.

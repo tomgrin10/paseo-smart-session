@@ -322,6 +322,8 @@ export interface AgentRow {
   readonly backgroundCount?: number | null;
   /** The daemon's last update to the agent. */
   readonly updatedAt?: string | null;
+  /** The provider session Paseo saved for the agent; null when it has none. */
+  readonly session?: { readonly provider: string; readonly sessionId: string } | null;
 }
 
 /** An agent snapshot as the daemon sends it; only what is read here. */
@@ -340,6 +342,7 @@ interface AgentSnapshot {
   updatedAt?: string | null;
   lastError?: string | null;
   backgroundWork?: { count?: number };
+  persistence?: { provider?: string; sessionId?: string } | null;
   lastUsage?: {
     contextWindowUsedTokens?: number;
     contextWindowMaxTokens?: number;
@@ -366,6 +369,7 @@ function toRow(agent: AgentSnapshot & { id: string }): AgentRow {
   backgroundCount: typeof agent.backgroundWork?.count === "number" ? agent.backgroundWork.count : null,
   updatedAt: agent.updatedAt ?? null,
   lastError: agent.lastError ?? null,
+  session: typeof agent.persistence?.sessionId === "string" ? { provider: agent.persistence.provider ?? agent.provider ?? "unknown", sessionId: agent.persistence.sessionId } : null,
 };
 }
 

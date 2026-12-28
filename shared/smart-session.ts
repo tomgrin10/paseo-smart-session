@@ -442,6 +442,13 @@ export const HistoryShedNoteSchema = z.object({
   backupDir: z.string(),
 });
 
+/** The plugin calls this one itself, to append the chat row a shed leaves (`server/host-api.ts`). */
+export const historyShedRuntime = defineRpc({
+  name: "smart-session.history_shed.runtime",
+  input: z.object({}),
+  output: z.object({ ok: z.boolean() }),
+});
+
 /** Every agent whose old history Smart Session moved aside, or is ready to. */
 export const historyShedStatus = defineRpc({
   name: "smart-session.history_shed.status",
@@ -475,6 +482,8 @@ export const historyShedStatus = defineRpc({
     })),
     /** With `candidates`: closed Claude agents with no shed under way, largest first, that a request could move. */
     candidates: z.array(z.object({ agentId: z.string(), title: z.string().nullable(), size: z.number() })).optional(),
+    /** Why there are no `candidates`: Paseo's agents couldn't be read. */
+    candidatesError: z.string().optional(),
   }),
 });
 

@@ -38,7 +38,7 @@ test("publisher reconciles a lost append acknowledgement by ID before retrying",
     append: async (item: { id: string }) => { appends++; entries.push({ item: { type: "plugin", id: item.id }, timestamp: data.at }); if (lose) { lose = false; throw new Error("lost ack"); } },
     refetch: async () => { checks++; return { error: null, staleCursor: false, entries, hasOlder: false, startCursor: null }; },
   } }) } } as unknown as PaseoApi;
-  const publish = timelinePublisher(async () => api);
+  const publish = timelinePublisher((work) => work(api));
   const notification = { id: "unique-pause", delivery: "sending" as const, data };
   await assert.rejects(() => publish("a", notification, false));
   await publish("a", notification, true); assert.equal(appends, 1); assert.equal(checks, 1);
