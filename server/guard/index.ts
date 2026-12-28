@@ -48,6 +48,7 @@ import { LinuxProcessControl, type ProcessControl } from "./processes.ts";
 import { standaloneEnabled } from "./standalone.ts";
 import { guardDataDir, LockHeldError, Store } from "./store.ts";
 import { timelinePublisher } from "./timeline.ts";
+import { hostApi } from "../host-api.ts";
 import { cliOnlyUsage, withRecordedUsage } from "./usage.ts";
 import { cliLoginHash, sha256 } from "../cli-login.ts";
 import { logHolds } from "../account-log.ts";
@@ -127,22 +128,13 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     });
   };
 
-  // Timeline appends need the host-owned API, which only an RPC handler receives.
-  let runtime: PluginHandlerContext["paseo"] | null = null;
-  server.handle(runtimeRpc, (_, context) => {
-    runtime = context.paseo;
-    return { ok: true };
-  });
-  const publish = timelinePublisher(async () => {
-    if (!runtime) {
-      await connect(async (client) => {
-        if (!client.invokePluginRpc) throw new Error("Plugin runtime API is unavailable.");
-        await client.invokePluginRpc(PLUGIN_ID, runtimeRpc.name, {});
-      });
-    }
-    if (!runtime) throw new Error("Plugin runtime API is unavailable.");
-    return runtime;
-  });
+  // Timeline appends need the host-owned API, which only an RPC handler receives (`server/host-api.ts`).
+  const api = hostApi(() => connect(async (client) => {
+    if (!client.invokePluginRpc) throw new Error("Plugin runtime API is unavailable.");
+    await client.invokePluginRpc(PLUGIN_ID, runtimeRpc.name, {});
+  }));
+  server.handle(runtimeRpc, api.serve);
+  const publish = timelinePublisher(api.run);
 
   // A hold that needs a person also goes to Follow-up's Needs you when Follow-up is there; without it nothing changes
   // (`attention-works-without-follow-up`). Only the governing process reports: it is the one that writes the state.
@@ -374,10 +366,7 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   };
   /** What the app draws, polled or pushed (`small-replies`). */
   const appStatus = async () => { const status = await readStatus(); return { ...status, pauses: appPauses(status.pauses) }; };
-  server.handle(statusRpc, async ({ app }, context) => {
-    runtime = context.paseo;
-    return app === true ? appStatus() : readStatus();
-  });
+  server.handle(statusRpc, async ({ app }) => app === true ? appStatus() : readStatus());
   server.handle(settledRpc, async ({ agentId }) => ({
     pauses: (await readState().catch(emptyState)).pauses.filter((pause) => pause.agentId === agentId && !isPending(pause))
       .map(({ id, phase, settledAt, dismissed, manualResume }) => ({ id, phase, settledAt, dismissed, manualResume })),

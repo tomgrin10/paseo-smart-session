@@ -393,29 +393,9 @@ export async function transcriptSizes(configDirs: readonly string[], sessionIds:
   return new Map([...found].filter(([, list]) => list.length === 1).map(([id, list]) => [id, list[0]!.size]));
 }
 
-/** The Paseo agent record's persisted Claude session id, read from Paseo's own files. */
-export async function persistedSession(paseoHome: string, agentId: string): Promise<{ provider: string; sessionId: string; title: string | null } | null> {
-  if (!/^[A-Za-z0-9_-]+$/.test(agentId)) return null;
-  const root = join(paseoHome, "agents");
-  let dirs: string[];
-  try { dirs = await readdir(root); } catch { return null; }
-  const matches: string[] = [];
-  for (const dir of dirs) {
-    const file = join(root, dir, `${agentId}.json`);
-    if (existsSync(file)) matches.push(file);
-  }
-  if (existsSync(join(root, `${agentId}.json`))) matches.push(join(root, `${agentId}.json`));
-  if (matches.length !== 1) return null;
-  try {
-    const record = JSON.parse(await readFile(matches[0]!, "utf8"));
-    const persistence = record?.persistence;
-    const provider = typeof persistence?.provider === "string" ? persistence.provider : record?.provider;
-    const sessionId = persistence?.sessionId;
-    const title = typeof record?.title === "string" && record.title.trim() ? record.title.trim() : null;
-    return typeof provider === "string" && isSessionId(sessionId) ? { provider, sessionId, title } : null;
-  } catch {
-    return null;
-  }
+/** An agent's saved session as the daemon gave it, or null when it has none or its id isn't one. */
+export function savedSession(agent: { readonly session?: { readonly provider: string; readonly sessionId: string } | null }): { provider: string; sessionId: string } | null {
+  return agent.session && isSessionId(agent.session.sessionId) ? { ...agent.session } : null;
 }
 
 /** Linux: processes that hold `path` (or, with `inode`, that file) open, or carry `sessionId` on their command line. */

@@ -2,9 +2,9 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Notification } from "../../shared/guard/timeline.ts";
 
 export type PublishTimeline = (agentId: string, notification: Notification, reconcile: boolean) => Promise<void>;
-export function timelinePublisher(api: () => Promise<PluginHandlerContext["paseo"]>): PublishTimeline {
-  return async (agentId, notification, reconcile) => {
-    const timeline = (await api()).agents.ref(agentId).timeline;
+export function timelinePublisher(withApi: (work: (paseo: PluginHandlerContext["paseo"]) => Promise<void>) => Promise<void>): PublishTimeline {
+  return (agentId, notification, reconcile) => withApi(async (paseo) => {
+    const timeline = paseo.agents.ref(agentId).timeline;
     if (reconcile) {
       // Lost acknowledgements are checked against durable history before retry.
       // Only IDs/timestamps are inspected; content is never logged or retained.
@@ -20,5 +20,5 @@ export function timelinePublisher(api: () => Promise<PluginHandlerContext["paseo
       }
     }
     await timeline.append({ type: "plugin", id: notification.id, kind: "quota-pause", version: 1, data: notification.data });
-  };
+  });
 }

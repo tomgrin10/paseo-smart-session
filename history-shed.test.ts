@@ -41,12 +41,12 @@ import {
   commit,
   indexTranscript,
   linuxProcesses,
-  persistedSession,
   prepare,
   type ProcessView,
   readPlan,
   resolveTranscript,
   restore,
+  savedSession,
   settle,
   type ShedEnv,
   tempNames,
@@ -165,6 +165,8 @@ interface World {
   fixture: ReturnType<typeof buildFixture>;
 }
 
+const sessionOf = (w: World) => ({ provider: "claude", sessionId: w.sessionId });
+
 async function world(options: Parameters<typeof buildFixture>[0] = {}, processes: ProcessView = idle): Promise<World> {
   const root = await mkdtemp(join(tmpdir(), "shed-world-"));
   const configDir = join(root, "claude");
@@ -252,8 +254,6 @@ test("prepare only adds files; commit changes the transcript and moves only old 
   assert.deepEqual(liveChain(indexText(now.toString())).uuids, liveChain(indexText(original.toString())).uuids);
   assert.ok(now.length < original.length / 2);
   assert.equal((await readPlan(w.env, w.agentId))?.state, "committed");
-  // Same session id and path; the agent record is untouched.
-  assert.equal((await persistedSession(w.paseoHome, w.agentId))?.sessionId, w.sessionId);
   await rm(w.root, { recursive: true });
 });
 
@@ -476,14 +476,12 @@ test("the transcript is found by its session id across config folders, once, by 
   await rm(w.root, { recursive: true });
 });
 
-test("the session id comes from the agent's own Paseo record, and only one", async () => {
-  const w = await world();
-  assert.deepEqual(await persistedSession(w.paseoHome, w.agentId), { provider: "claude", sessionId: w.sessionId, title: null });
-  await mkdir(join(w.paseoHome, "agents", "other"), { recursive: true });
-  await writeFile(join(w.paseoHome, "agents", "other", `${w.agentId}.json`), "{}");
-  assert.equal(await persistedSession(w.paseoHome, w.agentId), null, "two records: refuse");
-  assert.equal(await persistedSession(w.paseoHome, "../etc"), null);
-  await rm(w.root, { recursive: true });
+test("the session comes from the daemon's agent, and only a real session id counts", () => {
+  const sessionId = randomUUID();
+  assert.deepEqual(savedSession({ session: { provider: "claude", sessionId } }), { provider: "claude", sessionId });
+  assert.equal(savedSession({ session: { provider: "claude", sessionId: "../etc" } }), null);
+  assert.equal(savedSession({ session: null }), null);
+  assert.equal(savedSession({}), null);
 });
 
 test("the planner reads no content it keeps: an indexed record carries only ids, types and offsets", () => {
@@ -809,7 +807,7 @@ async function opener(w: World, settings: { shedHistory: boolean }, extra: Parti
   const open = openHandler({
     env: () => ({ ...w.env, ...extra }),
     settings: async () => settings,
-    session: (agentId) => persistedSession(w.paseoHome, agentId),
+    session: async () => sessionOf(w),
     note: (plan) => { noted.push(plan.id); },
   });
   const request = { agentId: w.agentId, provider: "claude", reason: "resume" as const, purpose: "interactive" as const, env: {} };
@@ -1125,7 +1123,7 @@ test("a requested prepare works with the setting off, and only that plan commits
   // No size thresholds for a request, but still enough to be worth moving (1 MB).
   const w = await world({ fill: 60_000 });
   const original = await readFile(w.transcript);
-  const session = await persistedSession(w.paseoHome, w.agentId);
+  const session = sessionOf(w);
   const out = await requestShed(w.env, w.agentId, { session, closed: true });
   assert.ok(out.ok, out.ok ? "" : out.why);
   assert.equal(out.plan.requested, true);
@@ -1152,7 +1150,7 @@ test("a requested prepare refuses what a sweep refuses, and an agent that is not
   const requestShed = await requestShedFn();
   const w = await world();
   const before = await fingerprint(w);
-  const session = await persistedSession(w.paseoHome, w.agentId);
+  const session = sessionOf(w);
   assert.deepEqual(await requestShed(w.env, w.agentId, { session, closed: false }), { ok: false, why: "not-closed" });
   assert.deepEqual(await requestShed(w.env, w.agentId, { session: null, closed: true }), { ok: false, why: "no-session" });
   assert.deepEqual(await requestShed(w.env, w.agentId, { session: { provider: "codex", sessionId: w.sessionId }, closed: true }), { ok: false, why: "not-claude" });
@@ -1169,7 +1167,7 @@ test("asking for a plan the sweep already made marks that plan requested instead
   const requestShed = await requestShedFn();
   const w = await world();
   const sweepPlan = await prepared(w);
-  const out = await requestShed(w.env, w.agentId, { session: await persistedSession(w.paseoHome, w.agentId), closed: true });
+  const out = await requestShed(w.env, w.agentId, { session: sessionOf(w), closed: true });
   assert.ok(out.ok, out.ok ? "" : out.why);
   assert.equal(out.reused, true);
   assert.equal(out.plan.id, sweepPlan.id);
@@ -1178,7 +1176,7 @@ test("asking for a plan the sweep already made marks that plan requested instead
   // With a restore pending, a new request is refused rather than undoing it.
   assert.ok((await commit(w.env, (await readPlan(w.env, w.agentId))!, FAR())).ok);
   await requestRestoreFor(w.env, w.agentId);
-  const again = await requestShed(w.env, w.agentId, { session: await persistedSession(w.paseoHome, w.agentId), closed: true });
+  const again = await requestShed(w.env, w.agentId, { session: sessionOf(w), closed: true });
   assert.deepEqual(again, { ok: false, why: "restore-pending" });
   await rm(w.root, { recursive: true });
 });
