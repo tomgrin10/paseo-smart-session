@@ -1,4 +1,5 @@
 import { withDaemon, type DaemonClient } from "./daemon.ts";
+import { ownMessageId, type OwnMessageId } from "./message-id.ts";
 import type { NamesPaseo } from "./report-issue-adapter.ts";
 import type { ReportPaseo } from "./report-send.ts";
 
@@ -8,7 +9,7 @@ type Listing<T> = { entries: T[]; pageInfo?: { hasMore?: boolean; nextCursor?: s
 type ReportClient = Pick<DaemonClient, "sendMessage"> & {
   fetchAgents(options: { page: Page }): Promise<unknown>;
   fetchWorkspaces(options: { page: Page }): Promise<unknown>;
-  createAgent(options: { config: { provider: string; model?: string; cwd: string; title?: string }; workspaceId: string; initialPrompt?: string }): Promise<{ id: string }>;
+  createAgent(options: { config: { provider: string; model?: string; cwd: string; title?: string }; workspaceId: string } & ({ initialPrompt?: undefined } | { initialPrompt: string; clientMessageId: OwnMessageId })): Promise<{ id: string }>;
 };
 
 /** Every page: a daemon answers with the first 200 agents when it isn't asked for more. */
@@ -55,10 +56,11 @@ export function reportHost(run: <T>(work: (client: DaemonClient) => Promise<T>) 
             const cwd = (await workspaces()).entries.find((w) => w.id === id)?.workspaceDirectory;
             if (!cwd) throw new Error("That workspace isn't available any more. Pick another one.");
             const [provider, ...model] = config.provider.split("/");
+            const first = prompt === undefined ? {} : { initialPrompt: prompt, clientMessageId: ownMessageId() };
             return on((client) => client.createAgent({
               config: { provider: provider!, ...(model.length > 0 ? { model: model.join("/") } : {}), cwd, ...(title === undefined ? {} : { title }) },
               workspaceId: id,
-              ...(prompt === undefined ? {} : { initialPrompt: prompt }),
+              ...first,
             }));
           },
         },

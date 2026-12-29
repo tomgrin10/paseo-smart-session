@@ -266,7 +266,7 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<AgentRow[]>
       held: heldAgents,
       jobs: async (agentId) => await client.listAgentBackgroundWork?.(agentId) ?? null,
       page: async (agentId, cursor) => await client.fetchAgentTimeline(agentId, { direction: cursor ? "before" : "tail", ...(cursor ? { cursor } : {}), limit: SILENT_PAGE, projection: "canonical" }) as TimelinePage,
-      send: async (agentId, text) => { await sendToAgent(client, agentId, text, { steer: true }); },
+      send: async (agentId, text, messageId) => { await sendToAgent(client, agentId, text, { steer: true, messageId }); },
       log: (line) => console.log(`[smart-session] ${line}`),
     }, Date.now(), moves);
     for (const agent of agents) {

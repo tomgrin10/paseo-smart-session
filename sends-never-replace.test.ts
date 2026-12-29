@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { sendToAgent, withdrawFromAgent, type AgentRow, type DaemonClient } from "./server/daemon.ts";
+import { ownMessageId, type OwnMessageId } from "./server/message-id.ts";
 import { refusesQueue, sendQueued } from "./server/send-queued.ts";
 import { sendReport, type ReportPaseo } from "./server/report-send.ts";
 import { guardSend, type GuardClient } from "./server/guard/client.ts";
@@ -34,10 +35,12 @@ function paseo({ queues = true } = {}) {
   const finished: string[] = [];
   const lost: string[] = [];
   const behaviors: (string | undefined)[] = [];
+  const ids: (string | undefined)[] = [];
   const pump = () => { if (turn === null && waiting.length > 0) turn = waiting.shift()!.text; };
   const client = {
     async sendMessage(_agentId: string, text: string, options: Options = {}) {
       const how = options.activeTurnBehavior;
+      ids.push(options.messageId);
       if (how === "queue" && !queues) throw new Error(NO_SENDER);
       behaviors.push(how);
       if (how === "queue") { waiting.push({ id: options.messageId ?? `m${++serial}`, text }); pump(); return; }
@@ -53,7 +56,7 @@ function paseo({ queues = true } = {}) {
     },
   } as unknown as DaemonClient;
   return {
-    client, waiting, finished, lost, behaviors,
+    client, waiting, finished, lost, behaviors, ids,
     turn: () => turn,
     /** A person's message: the turn it starts is the one nothing may replace. */
     person: (text: string) => { assert.equal(turn, null); turn = text; },
@@ -175,7 +178,7 @@ test("before Paseo 0.18.2 the /compact goes out as it did, once", async () => {
 test("bug reports and Session Guard's messages wait for the turn", async () => {
   const world = paseo();
   world.person("Please check the invoices");
-  const api = { agents: { list: async () => ({ entries: [{ agent: { id: AGENT, provider: "claude", status: "running" } }] }), ref: () => ({ send: (text: string, o?: Options) => world.client.sendMessage(AGENT, text, o) }) }, workspaces: { list: async () => ({ entries: [] }) } } as unknown as ReportPaseo;
+  const api = { agents: { list: async () => ({ entries: [{ agent: { id: AGENT, provider: "claude", status: "running" } }] }), ref: () => ({ send: (text: string, o?: Options) => world.client.sendMessage(AGENT, text, o as { messageId: OwnMessageId }) }) }, workspaces: { list: async () => ({ entries: [] }) } } as unknown as ReportPaseo;
   await sendReport(api, { kind: "bug", text: "The ring is empty", agentId: AGENT });
   await guardSend(world.client as unknown as GuardClient, AGENT, "Continue the unfinished task.", "g1");
   assert.deepEqual(world.lost, []);
@@ -208,4 +211,56 @@ test("every send in server/ goes through sendQueued", () => {
   const direct = files.filter((file) => /\.send(Agent)?Message\(|\.ref\([^)]*\)\.send\(/.test(readFileSync(file, "utf8")));
   assert.deepEqual(direct.filter((file) => !allowed.has(file)), []);
   for (const file of allowed) if (!passes.includes(file)) assert.match(readFileSync(file, "utf8"), /sendQueued\(/, file);
+});
+
+/**
+ * `own-ids-say-so`: another plugin must be able to tell from a message's id alone that Smart Session wrote it, not a
+ * person. The clients' types take no other id; these are the same promise at run time.
+ */
+const allOwn = (ids: readonly (string | undefined)[], count: number) => {
+  assert.equal(ids.length, count);
+  assert.equal(new Set(ids).size, count, "each message has its own id");
+  for (const id of ids) assert.match(String(id), /^smart-session-./);
+};
+
+test("own-ids-say-so: the /compact, its queued continuation and a later one carry our id", async () => {
+  const data = home([{}]);
+  const world = paseo();
+  racing(world, "Please check the invoices");
+  await tick(world);
+  allOwn(world.ids, 2);
+  compacted(data); world.tokens(40_000);
+  await tick(world); world.end(); await tick(world); await tick(world);
+  assert.equal(world.turn(), resumeInstructions({ statePath: STATE }), "the continuation sent later, not queued");
+  allOwn(world.ids, 3);
+});
+
+test("own-ids-say-so: every other sender's message carries our id, with or without one of its own", async () => {
+  const world = paseo();
+  const client = world.client as unknown as DaemonClient;
+  await sendToAgent(client, AGENT, "one");
+  await sendToAgent(client, AGENT, "two", { steer: true, messageId: "silent-jobs:agent-one:1" });
+  await guardSend(world.client as unknown as GuardClient, AGENT, "three", "g1");
+  const api = { agents: { list: async () => ({ entries: [{ agent: { id: AGENT, provider: "claude", status: "running" } }] }), ref: () => ({ send: (text: string, o?: Options) => world.client.sendMessage(AGENT, text, o as { messageId: OwnMessageId }) }) }, workspaces: { list: async () => ({ entries: [] }) } } as unknown as ReportPaseo;
+  await sendReport(api, { kind: "bug", text: "The ring is empty", agentId: AGENT });
+  allOwn(world.ids, 4);
+  assert.equal(world.ids[1], "smart-session-silent-jobs:agent-one:1");
+  assert.equal(world.ids[2], "smart-session-g1");
+});
+
+test("own-ids-say-so: a message sent again keeps its form, so its first id can still be read", () => {
+  const again = "smart-session-resend-843e6ad6-17d0-4753-8bb6-52b2dde72219-1f0c";
+  assert.equal(ownMessageId(again), again);
+  assert.match(readFileSync("server/full.ts", "utf8"), /messageId: `smart-session-resend-\$\{row\.id\}-\$\{message\.id\}`/);
+});
+
+test("own-ids-say-so: no send in server/ gets round the typed id", () => {
+  const files = (readdirSync("server", { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).map((file) => `server/${file}`);
+  for (const file of files) {
+    const code = readFileSync(file, "utf8");
+    // Declarations and `report-host`'s pass-through take the typed id; every call names one.
+    for (const [call] of code.matchAll(/(?:client\.send(?:Agent)?Message|\.ref\([^)]*\)\.send)\([^;]*;/g)) assert.match(call, /messageId|, options\)/, `${file}: ${call}`);
+    if (/initialPrompt: prompt/.test(code)) assert.match(code, /initialPrompt: prompt, clientMessageId: ownMessageId\(\)/, file);
+    if (file !== "server/message-id.ts") assert.doesNotMatch(code, /as OwnMessageId/, file);
+  }
 });

@@ -66,6 +66,7 @@ import {
 
 export type { TurnItem } from "../shared/publish-as.ts";
 import { withDaemon, type DaemonClient } from "./daemon.ts";
+import { ownMessageId } from "./message-id.ts";
 import { zerosubInstallId } from "./guard/zerosub.ts";
 import { readSettings } from "./settings.ts";
 import { dataDir } from "./store.ts";
@@ -639,7 +640,7 @@ export function daemonOps(client: DaemonClient, zerosubId: string): HelperOps {
     },
     async reload(agentId) { await client.refreshAgent(agentId); },
     sessionAccount: (agentId) => sessionAccountOf(agentId),
-    async send(agentId, prompt) { await client.sendAgentMessage(agentId, prompt); },
+    async send(agentId, prompt) { await client.sendAgentMessage(agentId, prompt, { messageId: ownMessageId() }); },
     wait: (agentId, ms) => client.waitForFinish(agentId, ms),
     async asks(agentId) {
       const agent = (await client.fetchAgent?.(agentId) as { agent?: { pendingPermissions?: { id: string; name: string; input?: unknown }[] } } | null | undefined)?.agent;

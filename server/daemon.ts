@@ -19,6 +19,7 @@ import { join } from "node:path";
 
 import { resolveDaemonPassword } from "./daemon-password.mjs";
 import { daemonUrlFromListen } from "./hooklib/daemon-url.mjs";
+import { ownMessageId, type OwnMessageId } from "./message-id.ts";
 import { sendQueued, type TurnBehavior } from "./send-queued.ts";
 
 const CONNECT_TIMEOUT_MS = 10_000;
@@ -28,7 +29,7 @@ export interface DaemonClient {
   close(): Promise<void>;
   fetchAgents(options?: { sort: { key: "updated_at"; direction: "desc" }[] }): Promise<unknown>;
   listProviderUsage(): Promise<unknown>;
-  sendMessage(agentId: string, text: string, options?: { messageId?: string; activeTurnBehavior?: TurnBehavior; /** Another agent this message is from: Paseo adds its sender line. */ sourceAgentId?: string; sourceAgentServerId?: string }): Promise<unknown>;
+  sendMessage(agentId: string, text: string, options: { messageId: OwnMessageId; activeTurnBehavior?: TurnBehavior; /** Another agent this message is from: Paseo adds its sender line. */ sourceAgentId?: string; sourceAgentServerId?: string }): Promise<unknown>;
   /** Takes a queued message back unless it is already starting (Paseo 0.18.2+). */
   withdrawAgentQueueItem?(agentId: string, messageId: string): Promise<{ withdrawn: boolean }>;
   /** The daemon's hello; its `version` says whether a steered message waits out a compaction (`queuesContinuation`). */
@@ -54,7 +55,7 @@ export interface DaemonClient {
   invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown>;
   /** Closes and reopens the provider session with current configuration, rerunning session-open hooks. */
   refreshAgent(agentId: string): Promise<unknown>;
-  sendAgentMessage(agentId: string, text: string): Promise<unknown>;
+  sendAgentMessage(agentId: string, text: string, options: { messageId: OwnMessageId }): Promise<unknown>;
   waitForFinish(agentId: string, timeout?: number): Promise<{ status: string; error: string | null; lastMessage: string | null }>;
   /** Answers a tool call an agent is waiting for permission to make, and returns once the daemon took the answer. */
   respondToPermissionAndWait(agentId: string, requestId: string, response: { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string }): Promise<unknown>;
@@ -411,9 +412,9 @@ export async function sendToAgent(
 ): Promise<boolean> {
   // Queued, so it never replaces a turn that started meanwhile (`sends-never-replace`). Before Paseo 0.18.2 it goes
   // out as it always did: `steer` only on a daemon that waits out a compaction for it (`queuesContinuation`).
-  const messageId = options?.messageId;
+  const messageId = ownMessageId(options?.messageId);
   return sendQueued(
-    (behavior) => client.sendMessage(agentId, text, { ...(messageId === undefined ? {} : { messageId }), ...(behavior === undefined ? {} : { activeTurnBehavior: behavior }) }),
+    (behavior) => client.sendMessage(agentId, text, { messageId, ...(behavior === undefined ? {} : { activeTurnBehavior: behavior }) }),
     options?.steer === true ? "steer" : "plain",
   );
 }

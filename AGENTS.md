@@ -493,6 +493,12 @@
   only `entries[].agent`. Root cause it fixes (2026-12-23) is at the code. Test: `daemon-connection.test.ts`. The host's
   own plugin client (`context.paseo`) doesn't declare it: never read from it who exists (`report-sees-every-name`,
   `server/report-host.ts`); null or absence there means unknown, not gone.
+- **Invariant (`own-ids-say-so`): every message Smart Session sends an agent has an id that starts with
+  `smart-session-`.** Another plugin (Follow-up) reads from it that a person didn't write the message. The daemon
+  clients' types take only an `OwnMessageId`; make one with `ownMessageId` (`server/message-id.ts`), never with a cast.
+  A message sent again stays `smart-session-resend-<row uuid>-<original id>`: it can be a person's own words, and its
+  first id says whose. A bug report's Send carries it too, though the words are the person's. Tests by that name in
+  `sends-never-replace.test.ts`.
 - **Invariant (`cheap-agent-list`): `readAgents` names its order (`updated_at`, newest first) and passes no `filter`.**
   It is Paseo's default order, so the same agents come back, but only when named does Paseo 0.23 read just the page
   from its database: measured 18 ms against 47 for 200 agents on a large host, on its main thread. Any `filter` key,
