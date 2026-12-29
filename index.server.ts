@@ -6,8 +6,9 @@ import { contributeSessionMcp } from "./server/session-mcp.ts";
 import { contributeHistoryShed } from "./server/history-shed-host.ts";
 import { contributeUsageSource, usageCards } from "./server/usage-source.ts";
 import { LogRing } from "./server/report-issue/diagnostics.ts";
-import { smartSessionReporter, type NamesPaseo } from "./server/report-issue-adapter.ts";
-import { reportTargets, sendReport, type ReportPaseo } from "./server/report-send.ts";
+import { smartSessionReporter } from "./server/report-issue-adapter.ts";
+import { reportHost } from "./server/report-host.ts";
+import { reportTargets, sendReport } from "./server/report-send.ts";
 import { reportIssueRpc, reportLinkRpc, reportSendRpc, reportTargetsRpc } from "./shared/report-issue.ts";
 import { budgetPool, shownSubscriptions, subscriptionsView } from "./server/subscriptions.ts";
 import { accountsReports, forgetAccountsReport } from "./server/accounts-report.ts";
@@ -379,16 +380,17 @@ function contributeFull(server: PluginServerContext): () => void {
 function contributeReport(server: PluginServerContext, invoke: Invoke): () => void {
   const logs = new LogRing();
   const restoreConsole = logs.capture("[smart-session]");
-  // Each handler passes on its own `context.paseo` and nothing keeps it (`host-api-inside-its-call`).
+  // Not a handler's `context.paseo`: that one leaves workspaces out (`report-sees-every-name`).
+  const paseo = reportHost();
   const report = smartSessionReporter({
     // These handlers read Smart Session's own state; none of them uses the host's API.
     call: (method, input) => invoke(method, input ?? {}, {} as never),
     logs,
     startedAt: Date.now(),
   });
-  server.handle(reportIssueRpc, async ({ agentId, input }, context) => report.run(context.paseo as unknown as NamesPaseo, agentId, input));
-  server.handle(reportTargetsRpc, async (at, context) => reportTargets(context.paseo as unknown as ReportPaseo, at));
-  server.handle(reportSendRpc, async (input, context) => sendReport(context.paseo as unknown as ReportPaseo, input));
-  server.handle(reportLinkRpc, async ({ kind, text }, context) => ({ url: (await report.manualLink(context.paseo as unknown as NamesPaseo, kind, text)).url }));
+  server.handle(reportIssueRpc, async ({ agentId, input }) => report.run(paseo, agentId, input));
+  server.handle(reportTargetsRpc, async (at) => reportTargets(paseo, at));
+  server.handle(reportSendRpc, async (input) => sendReport(paseo, input));
+  server.handle(reportLinkRpc, async ({ kind, text }) => ({ url: (await report.manualLink(paseo, kind, text)).url }));
   return restoreConsole;
 }

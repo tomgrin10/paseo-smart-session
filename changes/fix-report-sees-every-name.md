@@ -1,0 +1,1 @@
+- "Report a bug" now takes out the names of workspaces without a project, of their agents, and of agents past the first 200. Before, those names could stay in the report. You can also send a report to those agents.
