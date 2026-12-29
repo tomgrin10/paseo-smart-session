@@ -599,3 +599,25 @@ test("upgrading from 3.7.0 with a custom PASEO_HOME keeps its hooks and gains th
     }
   }
 });
+
+test("hooks-registered-once: on Windows a load recognises its own entries, removes the copies older loads left, and keeps another live home's (#166)", () => {
+  // `join()` builds these with backslashes there. Commands as a Windows load writes them:
+  const shims = "C:\\Users\\alice\\.paseo\\plugin-data\\smart-session\\hooks", other = shims.replace(".paseo", "sandbox");
+  const windows = (map: ReturnType<typeof reconcile>) => JSON.parse(JSON.stringify(map).replaceAll("hooks/", "hooks\\\\")) as ReturnType<typeof reconcile>;
+  const count = (map: ReturnType<typeof reconcile>, dir: string) => Object.values(map).flat().flatMap((group) => group.hooks ?? []).filter((hook) => hook.command?.includes(`'${dir}\\`)).length;
+  const load = (map: ReturnType<typeof reconcile>, dir = shims, alive = () => true) => windows(reconcile(map, dir, undefined, dir, alive));
+  const once = load({ Stop: [{ matcher: "", hooks: [foreign] }] });
+  assert.ok(count(once, shims) > 0 && JSON.stringify(once).includes("hooks\\\\ask-compact.mjs"), "the entries carry backslashes");
+  assert.deepEqual(load(load(once)), once, "loading again changes nothing");
+  // 24 copies, as reported.
+  const copies = structuredClone(once);
+  for (const group of Object.values(copies).flat()) group.hooks = group.hooks!.flatMap((hook) => !hook.command?.includes(shims) ? [hook] : Array.from({ length: 24 }, () => hook));
+  assert.deepEqual(load(copies), once, "the extra copies go, the person's own hook stays");
+  // Two homes share the file: a live one's entries stay, a gone one's go.
+  const both = load(once, other);
+  assert.deepEqual([count(both, shims), count(both, other)], [count(once, shims), count(once, shims)]);
+  assert.equal(count(load(both, shims, () => false), other), 0);
+  // An unquoted entry of an older install, with a drive letter, is adopted.
+  const byHand = { Stop: [{ matcher: "", hooks: [{ type: "command", command: `node ${shims}\\ask-compact.mjs` }] }] };
+  assert.equal(load(byHand).Stop?.flatMap((group) => group.hooks ?? []).length, 1);
+});
