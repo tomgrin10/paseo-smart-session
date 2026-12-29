@@ -10,7 +10,7 @@
  * reset.
  */
 
-import { readAgents, withDaemon } from "./daemon.ts";
+import { readAgents, withDaemon, type AgentRow } from "./daemon.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { appendAccount, readAccounts, readUsage, type AccountSample } from "./store.ts";
 import { burnRatePctPerHour, finishedWindows, segmentBlocks, thinPoints } from "../shared/blocks.ts";
@@ -195,8 +195,9 @@ export function buildView(
 let cached: { at: number; view: SubscriptionsView } | null = null;
 const CACHE_MS = 10_000;
 
-export async function subscriptionsView(now = Date.now()): Promise<SubscriptionsView> {
-  if (cached && now - cached.at < CACHE_MS) return cached.view;
+/** `listed`: agents the caller has just listed; the view is then made anew from them, with no listing of its own. */
+export async function subscriptionsView(now = Date.now(), listed?: readonly AgentRow[]): Promise<SubscriptionsView> {
+  if (!listed && cached && now - cached.at < CACHE_MS) return cached.view;
   const snapshot = await readZeroSub();
   if (snapshot === null) {
     cached = { at: now, view: NONE };
@@ -206,7 +207,7 @@ export async function subscriptionsView(now = Date.now()): Promise<Subscriptions
   const [recorded, accountRows, liveAgents] = await Promise.all([
     readUsage({ sinceMs: since }),
     readAccounts({ sinceMs: since }),
-    withDaemon((client) => readAgents(client)).then((rows) => rows.filter((row) => row.status !== "closed")).catch(() => []),
+    (listed ? Promise.resolve(listed) : withDaemon((client) => readAgents(client))).then((rows) => rows.filter((row) => row.status !== "closed")).catch(() => []),
   ]);
   const view = buildView(snapshot, { recorded, accountRows, liveAgents }, now);
   cached = { at: now, view };

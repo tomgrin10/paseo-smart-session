@@ -61,6 +61,7 @@ import { pluginCaller, PluginUnreachableError, type CallPlugin } from "../call-p
 import { AttentionReporter } from "../call-plugin/attention.ts";
 import { guardAttentionItems } from "../../shared/guard/attention.ts";
 import { ValueFeed, serveFeed } from "../feed.ts";
+import { Kept } from "./keep.ts";
 
 /** How many timeline rows to read back for a finished turn's limit notice (as ZeroSub). */
 const NOTICE_ROWS = 40;
@@ -79,6 +80,14 @@ const PLUGIN_ID = "smart-session";
 /** How often to retry the lock while another process holds it. */
 const DEFERRED_RETRY_SECONDS = 15;
 
+/**
+ * How long a governing guard goes by the last plugin list that had no enabled standalone plugin. The two share a lock,
+ * so a standalone turned on meanwhile waits for it and pauses nothing. Taking the lock always asks first.
+ */
+export const STANDALONE_RECHECK_MS = 5 * 60_000;
+/** How long a pass goes by the last `provider.usage.list`: Paseo itself keeps each report for five minutes. */
+export const USAGE_RECHECK_MS = 60_000;
+
 const STANDALONE_MESSAGE =
   "The standalone Session Guard plugin is enabled on this host, so Smart Session leaves pausing at the limit to it. " +
   "Disable or uninstall Session Guard to hand over; its per-session choices and waiting pauses carry over.";
@@ -96,6 +105,8 @@ export interface GuardDependencies {
   processes?: ProcessControl;
   readAccounts?: ReadAccounts;
   transient?: Pick<RecoveryOptions, "now" | "schedule" | "log">;
+  /** The clock the kept answers go by. */
+  now?: () => number;
   restartWatch?: { schedule: (callback: () => void, delay: number) => () => void };
   /** Cross-plugin calls (tests stand in for Follow-up here). */
   callPlugin?: CallPlugin;
@@ -159,8 +170,10 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   // Every hold that starts or ends is logged for account use (`holds-YYYY-MM.jsonl`).
   const store = new Store(guardDataDir(), (previous, next) => { void logHolds(previous, next); void attention.update(guardAttentionItems(next)); });
   // Only the CLI login's Claude report: Paseo 0.16 lists every login's as `claude` (`cliOnlyUsage`).
+  // Paseo's list is kept for a minute; the recorder's newer Claude reading is laid over it on every pass.
+  const listedUsage = new Kept<Usage>(USAGE_RECHECK_MS, options.now);
   const readUsage = async (client: GuardClient): Promise<Usage> =>
-    withRecordedUsage(cliOnlyUsage(await client.listProviderUsage(), await cliLoginHash().catch(() => null), sha256), await freshestUsage().catch(() => null));
+    withRecordedUsage(cliOnlyUsage(await listedUsage.get(() => client.listProviderUsage()), await cliLoginHash().catch(() => null), sha256), await freshestUsage().catch(() => null));
   // With ZeroSub enabled, agents are measured on their own accounts (`shared/guard/zerosub.ts`).
   const readAccounts = options.readAccounts ?? (async (usage: Usage, policy: Policy) => {
     const snapshot = await readZeroSub();
@@ -233,9 +246,12 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
 
   /** True or false from the daemon's plugin list; null when it could not be read. */
   let standalone: boolean | null = null;
+  const listedStandalone = new Kept<boolean>(STANDALONE_RECHECK_MS, options.now);
   const checkStandalone = async () => {
+    // Only a governing guard goes by an earlier answer: before taking the lock, and while stepping aside, it asks.
+    if (governor !== "active") listedStandalone.forget();
     try {
-      standalone = await connect(async (client) => (client.listPlugins ? standaloneEnabled(await client.listPlugins()) : false));
+      standalone = await listedStandalone.get(() => connect(async (client) => (client.listPlugins ? standaloneEnabled(await client.listPlugins()) : false)));
     } catch {
       standalone = null;
     }
@@ -460,6 +476,8 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
   });
 
   const removeSettings = settings.subscribe(() => {
+    listedStandalone.forget();
+    listedUsage.forget();
     void recovery.settingsChanged().catch(() => undefined);
     void refresh();
   });
@@ -472,7 +490,10 @@ export function contributeGuard(server: PluginServerContext, options: GuardDepen
     if (governor !== "active") return;
     // Never await a governor tick inside a lifecycle hook: cancelAgent itself causes
     // turn_ended, and awaiting both would deadlock.
-    if (event.outcome.kind === "failed") engine.quotaFailure(event.agent.id, event.outcome.error.message, event.turnId);
+    if (event.outcome.kind === "failed") {
+      listedUsage.forget(); // Perhaps the limit: the pass that follows reads Paseo's list again.
+      engine.quotaFailure(event.agent.id, event.outcome.error.message, event.turnId);
+    }
     // Claude completes a turn at the limit with a notice instead of failing it. Under
     // ZeroSub, when no account has room, that notice is all there is: read it so the
     // agent is paused and continued after a reset, and so a pause racing it is kept

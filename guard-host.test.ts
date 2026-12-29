@@ -18,10 +18,11 @@ import { PauseSchema, PolicySchema } from "./shared/guard/policy.ts";
 import type { GuardClient } from "./server/guard/client.ts";
 import type { ProcessControl } from "./server/guard/processes.ts";
 import type { ListedPlugin } from "./server/guard/standalone.ts";
+import { Kept } from "./server/guard/keep.ts";
 
 process.env.PASEO_DAEMON_URL = "ws://127.0.0.1:9/ws";
 process.env.PASEO_PASSWORD = "guard-host-test";
-const { contributeGuard } = await import("./server/guard/index.ts");
+const { contributeGuard, STANDALONE_RECHECK_MS, USAGE_RECHECK_MS } = await import("./server/guard/index.ts");
 
 type Handler = (input: unknown, context: { paseo: unknown }) => unknown;
 
@@ -50,24 +51,31 @@ async function host(t: { after(fn: () => Promise<void>): void }, values: Record<
   };
   // The daemon's view: no agents, no usage, and whichever plugins the test configures.
   let plugins: ListedPlugin[] | null = options.plugins ?? [smartSession];
+  const asked = { plugins: 0, usage: 0 };
+  let ahead = 0, passes = 0;
   const client = {
     close: async () => {},
     // One idle session, "a", whose saved pauses stay valid while nothing resets.
-    fetchAgents: async () => ({ entries: [{ agent: idle }] }),
+    fetchAgents: async () => (passes++, { entries: [{ agent: idle }] }),
     fetchAgent: async (id: string) => (id === "a" ? { agent: idle } : null),
-    listProviderUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
-    listPlugins: async () => { if (plugins === null) throw new Error("daemon unavailable"); return plugins; },
+    listProviderUsage: async () => (asked.usage++, { fetchedAt: new Date().toISOString(), providers: [] }),
+    listPlugins: async () => { asked.plugins++; if (plugins === null) throw new Error("daemon unavailable"); return plugins; },
     cancelAgent: async () => {},
     sendMessage: async () => { throw new Error("no message may be sent in these tests"); },
   } as unknown as GuardClient;
-  const cleanup = contributeGuard(server as never, { connect: work => work(client), processes: options.processes });
+  const cleanup = contributeGuard(server as never, { connect: work => work(client), processes: options.processes, now: () => Date.now() + ahead });
   let cleaned = false;
   const stop = async () => { if (!cleaned) { cleaned = true; await cleanup(); } };
   t.after(async () => { await stop(); await rm(home, { recursive: true, force: true }); });
   const rpc = (name: string, input: unknown = {}) => Promise.resolve(handlers.get(`smart-session.guard.${name}`)!(input, { paseo: {} }));
   const status = async () => (await rpc("status")) as { governor: string; standalone: boolean | null; error: string | null; pauses: unknown[] };
   return {
-    home, rpc, status, stop,
+    home, rpc, status, stop, asked,
+    /** How many passes have listed the agents. */
+    passes: () => passes,
+    /** Moves the clock the guard's kept answers go by. */
+    later(ms: number) { ahead += ms; },
+    failTurn() { events.get("agent.turn_ended")?.({ agent: { id: "a", provider: "claude" }, turnId: "t", outcome: { kind: "failed", error: { message: "an ordinary error" } } }); },
     /** A client's subscription to one of the guard's feeds, as the host would serve it. */
     subscribe(name: string, push: (event: unknown) => void, signal: AbortSignal) {
       return handlers.get(`smart-session.guard.${name}`)!({}, { paseo: {}, push: async (event: unknown) => { push(event); }, signal } as never) as () => void;
@@ -144,6 +152,7 @@ test("hands the host back when the standalone plugin is enabled while it governs
   const h = await host(t, { enabled: true }, { processes, prepare: dir => writeFile(join(dir, "state.json"), JSON.stringify({ version: 1, overrides: {}, pauses: [pause] })) });
   await until(async () => (await h.status()).governor === "active", "it governs");
   h.plugins([smartSession, standaloneOn]);
+  h.later(STANDALONE_RECHECK_MS);
   h.poke();
   await until(async () => (await h.status()).governor === "deferred", "it steps aside");
   assert.match((await h.status()).error ?? "", /released its paused sessions/);
@@ -152,6 +161,52 @@ test("hands the host back when the standalone plugin is enabled while it governs
   assert.deepEqual(released, [4321], "suspended workers are released before letting go");
   assert.equal(saved.pauses[0].releasedForUnload, true);
   assert.equal(saved.pauses[0].phase, "waiting", "and the confirmed wait is kept for whoever governs next");
+});
+
+test("a-pass-asks-only-what-moved: passes share one plugin list for minutes and one usage list for a minute", async t => {
+  const h = await host(t, { enabled: true });
+  await until(async () => (await h.status()).governor === "active" && h.passes() === 1, "it governs");
+  const pass = async (go = h.poke) => { const before = h.passes(); go(); await until(async () => h.passes() > before, "a pass runs"); };
+  assert.deepEqual(h.asked, { plugins: 1, usage: 1 });
+  for (let i = 0; i < 6; i++) await pass();
+  assert.deepEqual(h.asked, { plugins: 1, usage: 1 }, "turns starting and ending ask nothing again");
+  h.later(USAGE_RECHECK_MS);
+  await pass();
+  assert.deepEqual(h.asked, { plugins: 1, usage: 2 });
+  await pass(h.failTurn);
+  assert.deepEqual(h.asked, { plugins: 1, usage: 3 }, "a failed turn may have hit the limit: usage is read again");
+  h.later(STANDALONE_RECHECK_MS);
+  await pass();
+  assert.deepEqual(h.asked, { plugins: 2, usage: 4 });
+  await pass(() => h.save({ thresholdPct: 80 }));
+  assert.deepEqual(h.asked, { plugins: 3, usage: 5 }, "a settings change asks both");
+});
+
+test("a-pass-asks-only-what-moved: a guard that doesn't govern asks for the plugin list every time", async t => {
+  const h = await host(t, { enabled: true }, { plugins: [smartSession, standaloneOn] });
+  await until(async () => (await h.status()).governor === "deferred", "it defers");
+  const before = h.asked.plugins;
+  h.plugins([smartSession, standaloneOff]);
+  h.poke();
+  await until(async () => (await h.status()).governor === "active", "it takes over at once");
+  assert.equal(h.asked.plugins, before + 1);
+});
+
+test("a kept answer: a failed read isn't kept, nor one read before a forget", async () => {
+  let now = 0, reads = 0;
+  const kept = new Kept<number>(1_000, () => now);
+  await assert.rejects(kept.get(async () => { throw new Error("no"); }));
+  assert.equal(await kept.get(async () => ++reads), 1);
+  assert.equal(await kept.get(async () => ++reads), 1);
+  now = -5_000;
+  assert.equal(await kept.get(async () => ++reads), 2, "a clock set back reads again");
+  now = -4_000;
+  let answer!: (n: number) => void;
+  const slow = kept.get(() => new Promise<number>(resolve => { answer = resolve; }));
+  kept.forget();
+  answer(99);
+  assert.equal(await slow, 99);
+  assert.equal(await kept.get(async () => ++reads), 3);
 });
 
 test("does not govern when the plugin list cannot be read", async t => {

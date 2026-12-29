@@ -29,6 +29,7 @@ import { readSettings } from "./settings.ts";
 import { silentJobs, type TimelinePage } from "./silent-jobs.ts";
 import { SILENT_PAGE } from "../shared/silent-jobs.ts";
 import { contextHub } from "./context-push.ts";
+import { appFeedHub } from "./app-feed.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { onUsageListing } from "./usage-source.ts";
 import { cliLoginHash as cliHashOf, sha256 } from "./cli-login.ts";
@@ -44,7 +45,7 @@ import {
   noteNewestUsage,
   type ContextSample,
 } from "./store.ts";
-import { forgetAccounts, recordAccounts } from "./subscriptions.ts";
+import { forgetAccounts, recordAccounts, subscriptionsView } from "./subscriptions.ts";
 import { fetchUpstreamUsage } from "./upstream.ts";
 import { nextUpstreamDelayMs, UPSTREAM_BASE_MS } from "./upstream-pace.ts";
 import {
@@ -235,8 +236,8 @@ async function noteWindowUsage(snapshot: ZeroSubSnapshot | null, agents: readonl
   });
 }
 
-async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
-  await withDaemon(async (client) => {
+async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<AgentRow[]> {
+  return withDaemon(async (client) => {
     const at = new Date().toISOString();
 
     // 0.16+: one listing serves both the recorder and our usage card's alignment
@@ -285,6 +286,7 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
       };
       await appendContext(row);
     }
+    return agents;
   });
 }
 
@@ -312,9 +314,14 @@ function startRecorder(): void {
       const snapshot = await readZeroSub().catch(() => null);
       cliAccountId = snapshot?.accounts.find((a) => a.family === "claude" && a.kind === "main")?.id ?? null;
       await pollUpstream();
-      await pollDaemon(snapshot);
+      const agents = await pollDaemon(snapshot);
       await pollClaudeJson();
       await pollAccounts(snapshot);
+      // An open app gets this tick's readings, from this tick's listing (`push-before-poll`).
+      if (appFeedHub.open) {
+        await subscriptionsView(Date.now(), agents).catch(() => undefined);
+        appFeedHub.changed("subscriptions", "budget", "usageCards");
+      }
       await pollSpend();
     } catch (error) {
       // A daemon restart, a lost socket, a machine asleep — none of these should

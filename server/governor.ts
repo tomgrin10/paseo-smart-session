@@ -14,6 +14,7 @@
  * an agent.
  */
 
+import { appFeedHub } from "./app-feed.ts";
 import { daemonVersion, readAgent, readAgents, sendToAgent, withdrawFromAgent, withDaemon } from "./daemon.ts";
 import { flush, resetTick } from "./compaction-tick.ts";
 import { queue } from "./compaction-queue.ts";
@@ -85,7 +86,11 @@ function startGovernor(): void {
     .catch((error: unknown) => console.error("[smart-session] recovery failed", String(error)))
     .then(tick);
 
-  const timer = setInterval(() => void tick(), TICK_MS);
+  const timer = setInterval(() => {
+    // Agents write their task state from their own processes, which enrols them: an open app hears of it here.
+    appFeedHub.changed("pills");
+    void tick();
+  }, TICK_MS);
 
   lifecycle.teardowns.push(() => {
     stopped = true;

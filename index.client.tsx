@@ -17,9 +17,8 @@ import { contributeRowBadges } from "./client/row-badges";
 import { makeSettings } from "./client/settings";
 import { ReportSheetHost, openReportSheet, setReportFallback } from "./client/report-issue";
 import { reportSendRpc } from "./shared/report-issue";
-import { watchSubscriptions } from "./client/subscriptions";
+import { watchApp } from "./client/app-feed";
 import { watchUsageCards } from "./client/usage-hide";
-import { budgetStatus } from "./shared/smart-session";
 
 export default function contribute(host: PluginClientContext) {
   const visibility = withButtonVisibility(host);
@@ -49,11 +48,6 @@ export default function contribute(host: PluginClientContext) {
     contributeHistoryShedTimeline(client),
   ];
 
-  // The sidebar row shows the session window between overview visits.
-  const readBudget = () => client.rpc(budgetStatus, { brief: true }).then((budget) => live.setBudget(budget)).catch(() => undefined);
-  void readBudget();
-  const budgetTimer = setInterval(() => void readBudget(), 2 * 60_000);
-
   // Paseo 0.20+: the pill and the row badges read the host's own agent state, so opening the app lists nothing here
   // (client/host-agents.ts). Older hosts: one agent observation for the pills and the badges.
   const hostState = hostAgentState(host);
@@ -61,19 +55,18 @@ export default function contribute(host: PluginClientContext) {
   const agents = hostState ? null : observeAgents(client);
   // One protection poll for the one pill.
   const stopGuard = watchGuard(client, live);
-  // ZeroSub's subscriptions, for the overview, the sidebar row and the popover; rare without ZeroSub.
-  const stopSubscriptions = watchSubscriptions(client, (next) => live.setSubscriptions(next));
+  // Paseo 0.16, web and desktop: Paseo's own Claude usage card steps aside for ours.
+  const usageCards = watchUsageCards(client);
+  // Enrolment for the pills, ZeroSub's subscriptions, the sidebar row's budget and the usage cards: one feed.
+  const stopApp = watchApp(client, live, usageCards);
   // The pill registers on the host's own client: a paused session keeps it even when pills are hidden.
   const removeClient = hostState && usage ? contributePillItem(host, hostState, usage) : contributeClient(host, agents!);
   // Paseo 0.17.1+: the held badge (and, with ZeroSub, the account) on each sidebar workspace row; nothing on older hosts.
   removers.push(...contributeRowBadges(host, hostState ?? agents!));
-  // Paseo 0.16, web and desktop: Paseo's own Claude usage card steps aside for ours.
-  const stopUsageCards = watchUsageCards(client);
   return () => {
-    clearInterval(budgetTimer);
     stopGuard();
-    stopSubscriptions();
-    stopUsageCards();
+    stopApp();
+    usageCards.stop();
     removeClient();
     for (const remove of removers.splice(0)) void remove();
     visibility.dispose();
