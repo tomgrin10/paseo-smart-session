@@ -1,1 +1,0 @@
-- On Windows, Smart Session no longer adds its hooks to Claude's settings again each time it loads. The next load removes the extra copies.

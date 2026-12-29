@@ -1,2 +1,0 @@
-- An agent is no longer told that a background job was lost when none was. The end of a GitHub watch that Paseo keeps for it, or a result it already got, could set off that message.
-- When a background job really ends without a result, the message now names it and says when it started. The message after an account move does too.
