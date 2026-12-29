@@ -11,7 +11,7 @@
  * - **No flash, no wait.** One stylesheet holds every built-in card back from its first
  *   frame for at most 1.5 s (a CSS animation). The decision then reads only what is
  *   already here: the hashes of logins seen before, the server's last answer about which
- *   of our cards may stand in (fetched at start and refreshed in the background when the
+ *   of our cards may stand in (pushed after start and refreshed in the background when the
  *   pointer reaches the meter or the Usage item), and the numbers both cards render. It
  *   runs in the frame our card appears, so the list goes from the context window straight
  *   to our cards.
@@ -30,6 +30,7 @@
 
 import { Platform } from "react-native";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { z } from "zod";
 import { usageCardsStatus } from "../shared/smart-session";
 import {
   BUILTIN_PREFIX,
@@ -99,10 +100,19 @@ export function windowValues(card: El): WindowValues {
   return values;
 }
 
-/** Starts the hide on web; a no-op anywhere else. Returns its teardown. */
-export function watchUsageCards(client: PluginClientContext): () => void {
+type Cards = z.infer<(typeof usageCardsStatus)["output"]>["cards"];
+export interface UsageCardsWatch {
+  /** The server's answer, pushed (`client/app-feed.ts`). */
+  set(cards: Cards): void;
+  /** Reads it, on a host that doesn't push. */
+  refresh(): void;
+  stop(): void;
+}
+
+/** Starts the hide on web; a no-op anywhere else. */
+export function watchUsageCards(client: PluginClientContext): UsageCardsWatch {
   const web = globalThis as unknown as Partial<WebGlobals>;
-  if (Platform.OS !== "web" || !web.document?.head || !web.MutationObserver) return () => {};
+  if (Platform.OS !== "web" || !web.document?.head || !web.MutationObserver) return { set() {}, refresh() {}, stop() {} };
   const g = web as WebGlobals;
 
   let enabled = true;
@@ -134,6 +144,14 @@ export function watchUsageCards(client: PluginClientContext): () => void {
     if (style.textContent !== text) style.textContent = text;
   };
 
+  const set = (cards: Cards) => {
+    fetchedAt = Date.now();
+    hideable = new Map(cards.map((card) => [card.emailHash, card.key]));
+    supersedes = new Map(cards.flatMap((card) => (card.supersedes ? [[card.emailHash, card.supersedes] as const] : [])));
+    syncStyle();
+    for (const list of lists.keys()) decideList(list);
+  };
+
   /** The server's answer, refreshed in the background; decisions never wait for it. */
   const refresh = (force = false) => {
     if (fetching || (!force && Date.now() - fetchedAt < CARDS_TTL_MS)) return;
@@ -143,11 +161,7 @@ export function watchUsageCards(client: PluginClientContext): () => void {
       () => [], // An unreachable server hides nothing.
     ).then((cards) => {
       fetching = false;
-      fetchedAt = Date.now();
-      hideable = new Map(cards.map((card) => [card.emailHash, card.key]));
-      supersedes = new Map(cards.flatMap((card) => (card.supersedes ? [[card.emailHash, card.supersedes] as const] : [])));
-      syncStyle();
-      for (const list of lists.keys()) decideList(list);
+      set(cards);
     });
   };
 
@@ -258,9 +272,8 @@ export function watchUsageCards(client: PluginClientContext): () => void {
   });
 
   syncStyle();
-  refresh(true);
 
-  return () => {
+  const stop = () => {
     for (const type of animationEvents) g.document.removeEventListener(type, onAnimation, true);
     for (const type of armEvents) g.document.removeEventListener(type, onArm, true);
     unsubscribe();
@@ -270,4 +283,5 @@ export function watchUsageCards(client: PluginClientContext): () => void {
     style = null;
     for (const card of Array.from(g.document.querySelectorAll(`[${DECIDED_ATTR}]`))) card.removeAttribute(DECIDED_ATTR);
   };
+  return { set, refresh: () => refresh(true), stop };
 }

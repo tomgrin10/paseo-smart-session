@@ -286,13 +286,19 @@
 - **Invariant (`push-before-poll`): a client reading the server can push is pushed, and polled only while it can't
   be.** The display document (`smart-session.display.feed`, from the server's settings subscription) and the guard
   status (`smart-session.guard.status-feed`, after each governor pass and each action; `checkedAt` alone pushes
-  nothing) are served by `ValueFeed`/`serveFeed` (`server/feed.ts`: one read per change, pushed only to subscribers whose
+  nothing) and what else the open app keeps on screen (`smart-session.app.feed`: enrolment, ZeroSub's subscriptions,
+  the budget and the usage cards, one subscription opened after the next paint, each event only the parts that changed; `server/app-feed.ts`, `client/app-feed.ts`; told
+  by the writes, by the governor's 15 s tick for task state agents write themselves, and by the recorder's minute tick,
+  which hands on its own listing) are served by `ValueFeed`/`serveFeed` (`server/feed.ts`: one read per change, pushed only to subscribers whose
   last value differs, no timer). The client opens each through `openFeed` (`client/feed.ts`): while it is acknowledged
-  the 5 s poll is off; when it closes (a plugin reload restarts the worker) or the host refuses it (before 0.17.1, or an
+  the poll is off; when it closes (a plugin reload restarts the worker) or the host refuses it (before 0.17.1, or an
   older worker mid-reload) the client reads at once, polls as before and subscribes again (1 s for 15 tries, then
-  backing off to 30 s). The chat's pause card reads the bundle's one status store (`client/guard/status.ts`), never a
+  backing off to 30 s). A feed brings the first value itself, so nothing is read at the start (`FEED_FIRST_MS` without an
+  answer and it is). The chat's pause card reads the bundle's one status store (`client/guard/status.ts`), never a
   poll of its own. Root cause it fixes (2026-12-16): the sidebar row and every live pause card in view each read the
-  server every 5 s while the app was open, though both values change only on a write or a pass. `push-feeds.test.ts`
+  server every 5 s while the app was open, though both values change only on a write or a pass. And (2026-12-29) every
+  call to a plugin opens a daemon connection of its own on Paseo 0.23, so the three smaller polls cost more than what
+  they read. `push-feeds.test.ts`
   runs the real feeds over a fake host: a change shows with no poll RPC, also after a reload, and the fallback polls;
   `guard-host.test.ts` ("push-before-poll") pins what the guard pushes.
 - `client/agents.ts` owns the agent directory older hosts (before 0.20) still need, because a registration per agent

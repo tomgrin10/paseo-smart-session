@@ -11,11 +11,16 @@ import { mock, test } from "node:test";
 import ts from "typescript";
 
 import { ValueFeed, serveFeed } from "./server/feed.ts";
-import { FEED_STEADY_MS, openFeed } from "./client/feed.ts";
+import { FEED_FIRST_MS, FEED_STEADY_MS, openFeed } from "./client/feed.ts";
 import { guardFailing, guardSnapshot, watchGuard } from "./client/guard/status.ts";
 import { statusFeed, statusRpc } from "./shared/guard/contracts.ts";
 import { PolicySchema } from "./shared/guard/policy.ts";
 import * as display from "./shared/display.ts";
+import { appFeedHub, serveAppFeed } from "./server/app-feed.ts";
+import { watchApp } from "./client/app-feed.ts";
+import { pillSnapshot } from "./client/pill-store.ts";
+import { subscriptionsSnapshot } from "./client/subscriptions.ts";
+import type { AppFeedEvent } from "./shared/app-feed.ts";
 
 /** Lets every pending promise (an ack, a push, a read) run; the mocked timers don't move. */
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -81,7 +86,7 @@ test("guard status: a change shows at once with no poll RPC, also after a plugin
   await settle();
   assert.equal(host.open, 1);
   const reads = host.rpcCalls.length;
-  assert.ok(reads <= 1, "one read at most, before the feed is acknowledged");
+  assert.equal(reads, 0, "the feed brings the first value: nothing is read for it");
 
   value = guardStatus({ a: false });
   void feed.changed();
@@ -193,6 +198,8 @@ test("display: a settings write shows at once with no poll RPC, also after a plu
   t.after(stop);
   await settle();
   const reads = host.rpcCalls.length;
+  assert.equal(reads, 0, "the feed brings the first value");
+  assert.equal(shown.at(-1), true);
   doc = displayDoc(false);
   void feed.changed();
   await settle();
@@ -230,4 +237,145 @@ test("the chat's pause card reads the bundle's one status reading and has no pol
   const source = readFileSync(new URL("./client/guard/timeline.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /setInterval|setTimeout/);
   assert.match(source, /useSyncExternalStore\(subscribeGuard, guardSnapshot/);
+});
+
+/** The three things an open app keeps on screen, as the server's readers answer them. */
+function appValues() {
+  const values = {
+    pills: { showPill: true, enabled: true, agents: [], enrolled: ["a"], version: "1", lines: {} } as NonNullable<AppFeedEvent["pills"]>,
+    subscriptions: { zerosub: true, autoSwitch: false, accounts: [], agents: {}, error: null } as NonNullable<AppFeedEvent["subscriptions"]>,
+    budget: { windows: [], recorder: { newestAt: null, ageSeconds: 1, source: null, samplesHeld: 0, firstSampleAt: null, dataDir: "/data" }, error: null } as NonNullable<AppFeedEvent["budget"]>,
+    usageCards: { cards: [{ key: "claude-two", emailHash: "H2" }] } as NonNullable<AppFeedEvent["usageCards"]>,
+  };
+  const reads = { pills: 0, subscriptions: 0, budget: 0, usageCards: 0 };
+  const read = {
+    pills: async () => { reads.pills++; return values.pills; },
+    subscriptions: async () => { reads.subscriptions++; return values.subscriptions; },
+    budget: async () => { reads.budget++; return values.budget; },
+    usageCards: async () => { reads.usageCards++; return values.usageCards; },
+  };
+  const rpc = (method: string) => method === "smart-session.enrolment.state" ? values.pills : method === "smart-session.subscriptions" ? values.subscriptions : values.budget;
+  const shown = { budget: 0, subscriptions: 0, cards: 0, cardReads: 0 };
+  const live = { setBudget: () => { shown.budget++; }, setSubscriptions: () => { shown.subscriptions++; } };
+  const cards = { set: () => { shown.cards++; }, refresh: () => { shown.cardReads++; } };
+  return { values, reads, read, rpc, live, cards, shown };
+}
+
+test("the app feed: one subscription carries enrolment, subscriptions, budget and usage cards, with no read RPC, also after a reload", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.after(() => mock.timers.reset());
+  const app = appValues();
+  const host = fakeHost({ rpc: app.rpc });
+  let remove = serveAppFeed(host.server, app.read);
+  t.after(() => remove());
+  assert.equal(appFeedHub.open, false);
+  appFeedHub.changed("pills", "subscriptions", "budget");
+  assert.deepEqual(app.reads, { pills: 0, subscriptions: 0, budget: 0, usageCards: 0 }, "with no app open a change costs nothing");
+
+  const stop = watchApp(host.client as never, app.live, app.cards);
+  await settle();
+  assert.equal(host.open, 1, "one subscription for everything");
+  assert.equal(appFeedHub.open, true);
+  assert.equal(pillSnapshot().enrolled.has("a"), true);
+  assert.equal(subscriptionsSnapshot()?.zerosub, true);
+  assert.deepEqual(app.shown, { budget: 1, subscriptions: 1, cards: 1, cardReads: 0 });
+
+  app.values.pills = { ...app.values.pills, enrolled: ["a", "b"], version: "2" };
+  appFeedHub.changed("pills");
+  await settle();
+  assert.equal(pillSnapshot().enrolled.has("b"), true, "pushed");
+  assert.deepEqual(app.reads, { pills: 2, subscriptions: 1, budget: 1, usageCards: 1 }, "only the part that changed is read");
+  assert.deepEqual(app.shown, { budget: 1, subscriptions: 1, cards: 1, cardReads: 0 }, "and sent");
+  app.values.budget = { ...app.values.budget, recorder: { ...app.values.budget.recorder, ageSeconds: 61 } };
+  appFeedHub.changed("budget");
+  await settle();
+  assert.equal(app.shown.budget, 1, "a reading that only got older isn't sent");
+  mock.timers.tick(10 * 60_000);
+  await settle();
+  assert.deepEqual(host.rpcCalls, [], "no RPC at the start, and no poll");
+
+  host.restart(() => { remove(); remove = serveAppFeed(host.server, app.read); });
+  await settle();
+  assert.equal(host.rpcCalls.length, 3, "each is read once when the feed drops");
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(host.open, 1);
+  app.values.pills = { ...app.values.pills, enrolled: ["c"], version: "3" };
+  appFeedHub.changed("pills");
+  await settle();
+  assert.equal(pillSnapshot().enrolled.has("c"), true, "pushed after the reload too");
+  mock.timers.tick(10 * 60_000);
+  await settle();
+  assert.equal(host.rpcCalls.length, 3, "and still no poll");
+  stop();
+  assert.equal(appFeedHub.open, false, "nothing is read for a closed app");
+});
+
+test("the app feed: with no subscriptions, or a feed the host refuses, the three polls run as before", async (t) => {
+  t.after(() => mock.timers.reset());
+  for (const subscriptions of [false, true]) {
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const app = appValues();
+    const host = fakeHost({ subscriptions, rpc: app.rpc });
+    const stop = watchApp(host.client as never, app.live, app.cards);
+    await settle();
+    assert.equal(host.rpcCalls.length, 3, "read at once");
+    assert.equal(app.shown.cardReads, 1);
+    for (let i = 0; i < 120; i++) { mock.timers.tick(1_000); await settle(); }
+    const count = (method: string) => host.rpcCalls.filter((call) => call === method).length;
+    assert.deepEqual([count("smart-session.enrolment.state"), count("smart-session.subscriptions"), count("smart-session.budget")], [7, 5, 2], `20 s, 30 s and 2 min (subscriptions: ${subscriptions})`);
+    stop();
+    mock.timers.tick(10 * 60_000);
+    await settle();
+    assert.equal(host.rpcCalls.length, 14, "stopped");
+    mock.timers.reset();
+  }
+});
+
+test("the app feed opens after the next paint, and a hidden tab opens it anyway", async (t) => {
+  const globals = globalThis as { requestAnimationFrame?: unknown };
+  t.after(() => { delete globals.requestAnimationFrame; mock.timers.reset(); });
+  for (const paints of [true, false]) {
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    let frame: (() => void) | null = null;
+    globals.requestAnimationFrame = (callback: () => void) => { frame = callback; };
+    const app = appValues();
+    const host = fakeHost({ rpc: app.rpc });
+    const remove = serveAppFeed(host.server, app.read);
+    const stop = watchApp(host.client as never, app.live, app.cards);
+    await settle();
+    assert.equal(host.subscribes, 0, "nothing before the paint");
+    if (paints) frame!();
+    mock.timers.tick(paints ? 1 : 1_000);
+    await settle();
+    assert.equal(host.subscribes, 1);
+    assert.equal(app.shown.budget, 1);
+    stop();
+    // Closed before the paint: never opened.
+    watchApp(host.client as never, app.live, app.cards)();
+    frame!();
+    mock.timers.tick(5_000);
+    await settle();
+    assert.equal(host.subscribes, 1);
+    remove();
+    mock.timers.reset();
+  }
+});
+
+test("a feed the host never answers is read and polled after FEED_FIRST_MS, once", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.after(() => mock.timers.reset());
+  let downs = 0, acknowledge!: () => void, ups = 0;
+  const client = { subscribe: () => Object.assign(() => {}, { ready: new Promise<void>((resolve) => { acknowledge = resolve; }) }) };
+  const feed = openFeed(client, statusFeed, { event: () => {}, up: () => { ups += 1; }, down: () => { downs += 1; } });
+  t.after(() => feed?.stop());
+  mock.timers.tick(FEED_FIRST_MS - 1);
+  await settle();
+  assert.equal(downs, 0);
+  mock.timers.tick(1);
+  await settle();
+  assert.equal(downs, 1);
+  acknowledge();
+  await settle();
+  assert.equal(ups, 1, "and it takes over when it answers late");
 });

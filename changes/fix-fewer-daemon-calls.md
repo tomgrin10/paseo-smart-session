@@ -1,1 +1,2 @@
 - Pause at the limit asks Paseo far less often which plugins are on and how much of each plan is used, so it no longer slows down a busy host.
+- The open app gets Smart Session's pill, account and budget numbers sent to it when they change, instead of asking for them several times a minute, and asks for less when it starts.

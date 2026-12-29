@@ -162,7 +162,7 @@ export function watchGuard(client: PluginClientContext, live?: Live): () => void
   };
   const wake = () => void refresh();
   wakers.add(wake);
-  void refresh();
+  if (feed === null) void refresh();
   return () => {
     stopped = true;
     feed?.stop();

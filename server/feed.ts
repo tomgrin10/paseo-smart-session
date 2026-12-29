@@ -56,7 +56,7 @@ type HandleSubscription = (contract: unknown, handler: (input: unknown, context:
  * Serves `feed` under `contract`. The cleanup is returned (0.21+) and also run on abort (earlier hosts ignore the
  * return value); it runs once either way. A host without plugin subscriptions throws here: its clients keep polling.
  */
-export function serveFeed<E>(server: { handle: unknown }, contract: { name: string }, feed: ValueFeed<E>): boolean {
+export function serveFeed<E>(server: { handle: unknown }, contract: { name: string }, feed: Pick<ValueFeed<E>, "serve">): boolean {
   try {
     (server.handle as HandleSubscription).call(server, contract, (_input, context) => {
       const stop = feed.serve((event) => context.push(event));

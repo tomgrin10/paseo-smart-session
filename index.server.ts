@@ -15,6 +15,7 @@ import { accountsReports, forgetAccountsReport } from "./server/accounts-report.
 import { reportLines } from "./shared/accounts-report.ts";
 import { displayFeed, displayPreferences } from "./shared/display";
 import { ValueFeed, serveFeed } from "./server/feed.ts";
+import { appFeedHub, serveAppFeed } from "./server/app-feed.ts";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { Invoke } from "./server/native-tools.ts";
 
@@ -114,14 +115,15 @@ export default function contribute(host: PluginServerContext) {
   contributeUsageSource(server);
   const removeReport = contributeReport(server, invoke);
   const removeFull = contributeFull(server);
-  server.handle(usageCardsStatus, async () => {
+  const readUsageCards = async () => {
     try {
       return await usageCards();
     } catch {
       return { cards: [] };
     }
-  });
-  server.handle(budgetStatus, async ({ agentId, brief }) => {
+  };
+  server.handle(usageCardsStatus, readUsageCards);
+  const readBudget = async ({ agentId, brief }: { agentId?: string; brief?: boolean }) => {
     try {
       const since = Date.now() - 14 * 24 * 60 * 60 * 1000;
       const samples = await readUsage({ sinceMs: since });
@@ -181,15 +183,17 @@ export default function contribute(host: PluginServerContext) {
         error: error instanceof Error ? error.message : String(error),
       };
     }
-  });
+  };
+  server.handle(budgetStatus, readBudget);
 
-  server.handle(subscriptionsStatus, async (input) => {
+  const readSubscriptions = async (input: { brief?: boolean; accountId?: string }) => {
     try {
       return { ...shownSubscriptions(await subscriptionsView(), input), error: null };
     } catch (error) {
       return { zerosub: false, autoSwitch: false, accounts: [], agents: {}, error: error instanceof Error ? error.message : String(error) };
     }
-  });
+  };
+  server.handle(subscriptionsStatus, readSubscriptions);
 
   server.handle(accountsReportStatus, async () => {
     try {
@@ -273,6 +277,7 @@ export default function contribute(host: PluginServerContext) {
 
   server.handle(setSettings, async (patch) => {
     const settings = await writeSettings(patch);
+    appFeedHub.changed("pills");
     // New plan sizes or thresholds: the next report is computed with them, not served from cache.
     if (patch.accountsReport !== undefined) forgetAccountsReport();
     // Reconciled here as well as on load, so turning the switch, or a feature that needs hooks, off
@@ -328,30 +333,41 @@ export default function contribute(host: PluginServerContext) {
     return { ok: updated !== null };
   });
 
-  server.handle(enrolmentState, async ({ since }) => {
+  const readEnrolment = async ({ since }: { since?: string }) => {
     const settings = await readSettings();
     const base = { showPill: settings.showPill, enabled: settings.enabled, thresholds: settings.thresholds, hardLimitPct: settings.hardLimitPct };
     const agents = await listEnrolment();
     const lines = listOwnLines();
     return since === undefined ? { ...base, agents, lines } : { ...base, agents: [], ...enrolledSince(agents, since, lines) };
+  };
+  server.handle(enrolmentState, readEnrolment);
+  // Paseo 0.17.1+: those four pushed to the open app when they change, in place of its polls (`push-before-poll`).
+  const removeAppFeed = serveAppFeed(server, {
+    pills: () => readEnrolment({ since: "" }),
+    subscriptions: () => readSubscriptions({ brief: true }),
+    budget: () => readBudget({ brief: true }),
+    usageCards: readUsageCards,
   });
 
-  server.handle(setEnrolment, async ({ agentId, enrolled }) => ({
-    agent: await setEnrolled(agentId, enrolled),
-  }));
+  server.handle(setEnrolment, async ({ agentId, enrolled }) => {
+    const agent = await setEnrolled(agentId, enrolled);
+    appFeedHub.changed("pills");
+    return { agent };
+  });
 
   server.handle(setSessionLines, async ({ agentId, compact, now }) => {
     const row = await withDaemon((client) => readAgent(client, agentId));
     if (row === null) throw new Error("Paseo doesn't know that session.");
     if (compact !== null && !row.provider.startsWith("claude")) throw new Error("Smart Compact asks Claude sessions only, so there are no lines to change here.");
     await setOwnLines(agentId, compact === null ? null : { compact, now: now ?? null }, row.maxTokens, await readSettings());
+    appFeedHub.changed("pills");
     return { own: ownLinesOf(agentId) };
   });
 
   // The recorder and governor register their timers in this shared lifecycle.
   // Paseo waits for this cleanup before stopping the plugin subprocess.
   // The held daemon connection closes last, after every feature that might still be using it.
-  return () => runTeardowns([removeDisplayFeed, removeSessionMcp, removeGuard, removeHistoryShed, removeReport, removeFull, ...lifecycle.teardowns.splice(0), closeDaemon]);
+  return () => runTeardowns([removeDisplayFeed, removeAppFeed, removeSessionMcp, removeGuard, removeHistoryShed, removeReport, removeFull, ...lifecycle.teardowns.splice(0), closeDaemon]);
 }
 
 /**

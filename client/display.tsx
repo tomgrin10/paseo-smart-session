@@ -74,9 +74,8 @@ export function contributeDisplay(client: PluginClientContext, live: Live) {
     up: unpoll,
     down: () => { void refresh(); poll(); },
   });
-  // Until the feed is acknowledged (and on a host without one), read and poll as before.
-  void refresh();
-  if (!feed?.live) poll();
+  // A host without feeds: read and poll.
+  if (feed === null) { void refresh(); poll(); }
   return () => {
     disposed = true;
     feed?.stop();

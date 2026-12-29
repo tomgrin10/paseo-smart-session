@@ -11,7 +11,7 @@
  * is otherwise hidden, so a paused session can always be released from where it is.
  * Pressing it opens `client/popover.tsx`, which has the detail and both switches.
  *
- * State lives in module stores (`pill-store.ts`, `guard/status.ts`) rather than in
+ * State lives in module stores (`pill-store.ts`, kept current by `app-feed.ts`, and `guard/status.ts`) rather than in
  * each pill, because the pill and everything that changes it (its popover, the
  * Command Center item, the overview and settings) are in this one client bundle.
  * Context occupancy comes from the shared agent directory, so the ring moves with
@@ -25,21 +25,17 @@ import type { PluginButtonIconProps, PluginClientContext, PluginButtonRegistrati
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useMemo, useSyncExternalStore } from "react";
 
-import { enrolmentState } from "../shared/governor";
 import { directoryUsage, type AgentDirectory, type UsageReader } from "./agents";
 import type { AgentUsageStore, ComposerPillItemProps, ComposerPillPopoverProps, HostAgentState } from "./host-agents.ts";
 import { Ring, toneFill } from "./charts";
 import { subscribeDisplay } from "./display";
 import { guardSnapshot, pillPause, subscribeGuard } from "./guard/status";
 import { describePill, pillPresentation, pillVisible } from "./pill-view";
-import { pillSnapshot, refreshPills, state as currentState, subscribePills } from "./pill-store";
+import { pillSnapshot, state as currentState, subscribePills } from "./pill-store";
 import { makeContextPopover } from "./popover";
 
 export { refreshPills } from "./pill-store";
 export { describePill, pillPresentation, pillVisible } from "./pill-view";
-
-/** How often the client re-reads enrolment, for changes made somewhere else. */
-const REFRESH_MS = 20_000;
 
 /** One live icon per pill: the pause while paused, otherwise the ring, muted while not enrolled. */
 function makeIcon(agents: AgentDirectory) {
@@ -123,8 +119,6 @@ export function contributeClient(client: PluginClientContext, agents: AgentDirec
     sync();
   }
 
-  const refresh = () => refreshPills((input) => client.rpc(enrolmentState, input));
-
   const unsubscribeStore = subscribePills(sync);
   const unsubscribeGuard = subscribeGuard(sync);
   const unsubscribeDisplay = subscribeDisplay((values) => {
@@ -135,11 +129,7 @@ export function contributeClient(client: PluginClientContext, agents: AgentDirec
   const unsubscribeAgents = agents.subscribe(followDirectory);
   followDirectory();
 
-  void refresh().catch(() => undefined);
-  const timer = setInterval(() => void refresh().catch(() => undefined), REFRESH_MS);
-
   return () => {
-    clearInterval(timer);
     unsubscribeAgents();
     unsubscribeDisplay();
     unsubscribeGuard();
@@ -197,11 +187,7 @@ export function contributePillItem(client: PluginClientContext, state: HostAgent
   }
 
   const removeItem = state.addComposerPillItem({ id: "smart-compact", title: "Smart Session", Component: SmartSessionPillItem });
-  const refresh = () => refreshPills((input) => client.rpc(enrolmentState, input));
-  void refresh().catch(() => undefined);
-  const timer = setInterval(() => void refresh().catch(() => undefined), REFRESH_MS);
   return () => {
-    clearInterval(timer);
     display.stop();
     void removeItem();
   };
