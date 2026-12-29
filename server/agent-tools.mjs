@@ -27,7 +27,7 @@ export const AGENT_SCOPED = new Set(["context_status", "checkpoint", "request_co
  * `report_issue`'s one-line description: the only standing context reporting costs (docs/report-issue.md). The same
  * words as the kit module's `reportToolDescription("Smart Session")`; `report-issue.test.ts` keeps them equal.
  */
-export const REPORT_DESCRIPTION = "Report a bug, feature request or feedback about Smart Session to its GitHub. Call with kind+summary first; the reply has the procedure.";
+export const REPORT_DESCRIPTION = "Report a bug, feature request or feedback about Smart Session. Call with kind+summary first; the reply has the procedure and where it goes.";
 
 /** `accounts_report`'s one line (at most 150 characters; `accounts-report.test.ts` holds it). */
 export const ACCOUNTS_REPORT_DESCRIPTION = "How your Claude and Codex accounts were used over 14 days: waiting, limits, a replay with one account fewer or more, and whether to add or drop one.";
