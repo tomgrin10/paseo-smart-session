@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.5.0-beta.0 (report-issue/github.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
+// Vendored from paseo-plugin-kit v0.5.1-beta.7 (report-issue/github.ts). Do not edit; change the kit and run `paseo-kit vendor report-issue <dir>`.
 /**
  * GitHub for issue reports, through the reporter's own auth (injected; Follow-up passes its in-process client, so no
  * process is spawned). Reads: who the reporter is, whether a repository is public, likely duplicates. Writes, only
@@ -11,6 +11,12 @@ export type ReportGithub = {
 };
 
 export class ReportAuthError extends Error {}
+/**
+ * GitHub answered and refused (a 4xx other than 401): nothing was posted, so saying so is true. Any other failure (a
+ * rejection, a timeout, a 5xx) is ambiguous: GitHub may have posted it before the answer was lost (invariant
+ * `a-report-files-once`).
+ */
+export class ReportRefusedError extends Error {}
 
 export const ASSETS_REPO = "paseo-issue-assets";
 export const ASSETS_README = `# Paseo issue assets
@@ -33,7 +39,7 @@ export async function publicRepos(gh: ReportGithub, repos: readonly string[], ca
   const todo = [...new Set(repos.map(r => r.toLowerCase()))];
   await Promise.all(todo.slice(0, limit).map(async repo => {
     const hit = cache.get(repo);
-    if (hit && now - hit.at < 6 * 3_600_000) { if (hit.public) out.add(repo); return; }
+    if (hit && hit.at <= now && now - hit.at < 6 * 3_600_000) { if (hit.public) out.add(repo); return; }
     const r = await gh.request("GET", `repos/${repo}`).catch(() => null);
     // Only a confirmed public answer is cached as public; anything else is retried next report.
     const isPublic = r?.status === 200 && r.data?.private === false && r.data?.visibility !== "internal";
@@ -79,15 +85,47 @@ export async function existingIssue(gh: ReportGithub, repo: string, number: numb
 export async function createIssue(gh: ReportGithub, repo: string, issue: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }> {
   const r = await gh.request("POST", `repos/${repo}/issues`, issue);
   if (r.status === 401) throw new ReportAuthError("GitHub refused the reporter's token (HTTP 401).");
-  if (r.status !== 201) throw new Error(`GitHub didn't create the issue (HTTP ${r.status}${r.data?.message ? `: ${r.data.message}` : ""}).`);
+  if (r.status !== 201) throw new (refused(r.status) ? ReportRefusedError : Error)(`GitHub didn't create the issue (HTTP ${r.status}${r.data?.message ? `: ${r.data.message}` : ""}).`);
   return { number: r.data.number, url: r.data.html_url };
 }
 
 export async function addComment(gh: ReportGithub, repo: string, number: number, body: string): Promise<{ number: number; url: string }> {
   const r = await gh.request("POST", `repos/${repo}/issues/${number}/comments`, { body });
   if (r.status === 401) throw new ReportAuthError("GitHub refused the reporter's token (HTTP 401).");
-  if (r.status !== 201) throw new Error(`GitHub didn't add the comment (HTTP ${r.status}${r.data?.message ? `: ${r.data.message}` : ""}).`);
+  if (r.status !== 201) throw new (refused(r.status) ? ReportRefusedError : Error)(`GitHub didn't add the comment (HTTP ${r.status}${r.data?.message ? `: ${r.data.message}` : ""}).`);
   return { number, url: r.data.html_url };
+}
+
+const refused = (status: number) => status >= 400 && status < 500;
+
+/** The hidden line every filed body ends with: the report's fingerprint, so the same report is recognised later. */
+export const reportMarker = (fingerprint: string) => `<!-- report:${fingerprint} -->`;
+
+export type Filed = { number: number; url: string; at: string };
+const after = (at: unknown, since: string) => Date.parse(String(at ?? "")) >= Date.parse(since);
+const sameTitle = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The reporter's own issues in the repository since `since` (ISO) with this title or this report's marker, newest
+ * first. The REST list (`creator=`, `since=`), never search: search indexes a new issue late, so a report filed a
+ * minute ago is missing from it. Null when the list couldn't be read (unknown, not "none").
+ */
+export async function ownRecentIssues(gh: ReportGithub, repo: string, login: string, since: string, match: { title: string; fingerprint: string }): Promise<Filed[] | null> {
+  const r = await gh.request("GET", `repos/${repo}/issues?creator=${encodeURIComponent(login)}&state=all&since=${encodeURIComponent(since)}&sort=created&direction=desc&per_page=100`).catch(() => null);
+  if (r?.status !== 200 || !Array.isArray(r.data)) return null;
+  return r.data
+    .filter((i: any) => !i.pull_request && after(i.created_at, since) && (sameTitle(String(i.title ?? ""), match.title) || String(i.body ?? "").includes(reportMarker(match.fingerprint))))
+    .map((i: any) => ({ number: Number(i.number), url: String(i.html_url ?? ""), at: String(i.created_at ?? "") }));
+}
+
+/** The reporter's own comments on issue `number` since `since` that carry this report's marker. Null when unreadable. */
+export async function ownRecentComments(gh: ReportGithub, repo: string, number: number, login: string, since: string, fingerprint: string): Promise<Filed[] | null> {
+  const r = await gh.request("GET", `repos/${repo}/issues/${number}/comments?since=${encodeURIComponent(since)}&per_page=100`).catch(() => null);
+  if (r?.status !== 200 || !Array.isArray(r.data)) return null;
+  return r.data
+    .filter((c: any) => String(c.user?.login ?? "").toLowerCase() === login.toLowerCase() && after(c.created_at, since) && String(c.body ?? "").includes(reportMarker(fingerprint)))
+    .map((c: any) => ({ number, url: String(c.html_url ?? ""), at: String(c.created_at ?? "") }))
+    .reverse();
 }
 
 /** Where a report's screenshots go: stable for the same plugin folder, day and title. */
