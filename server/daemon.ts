@@ -59,7 +59,9 @@ export interface DaemonClient {
   /** Answers a tool call an agent is waiting for permission to make, and returns once the daemon took the answer. */
   respondToPermissionAndWait(agentId: string, requestId: string, response: { behavior: "allow"; updatedInput: Record<string, unknown> } | { behavior: "deny"; message: string }): Promise<unknown>;
   /** The helper's turn, read back from its tool calls (`turnItems` in `server/publish-as.ts`). */
-  fetchAgentTimeline(agentId: string, options?: { direction?: "tail" | "before" | "after"; limit?: number; projection?: "projected" | "canonical" }): Promise<unknown>;
+  fetchAgentTimeline(agentId: string, options?: { direction?: "tail" | "before" | "after"; cursor?: unknown; limit?: number; projection?: "projected" | "canonical" }): Promise<unknown>;
+  /** The agent's live background jobs, Paseo's own items among them (`PASEO_OWN`). Absent from older clients. */
+  listAgentBackgroundWork?(agentId: string): Promise<readonly { id: string; kind: string; description: string | null; command?: string; startedAt?: string | null }[]>;
   archiveAgent(agentId: string): Promise<unknown>;
   /** The agent's snapshot, for the workspace Paseo placed a publish-as helper in. */
   fetchAgent?(agentId: string): Promise<unknown>;

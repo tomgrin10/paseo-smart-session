@@ -596,17 +596,20 @@
   own task notification or as one short message, and an agent that already got its result is never woken.** Claude
   Code reports a job's end with a task notification that starts a turn; Claude's own background timeout, a restart or
   move that kills the job, or a kill from outside sends none, and the agent waits idle for a result that never comes.
-  `server/silent-jobs.ts` (rules in `shared/silent-jobs.ts`) is fed by the recorder's minute listing (Paseo's
-  `backgroundWork.count`, read into `AgentRow.backgroundCount`): no subscription, no timer, no per-agent read while
-  nothing ends, memory only for the agents listed now. When an agent's count drops and it has then been idle
-  `SILENT_IDLE_MS` (60 s), its timeline tail is read once (`SILENT_TAIL`) and the ends since the reading before the
-  drop are matched against `task_notification` calls and the agent's own stop calls; what nothing accounts for gets
+  `server/silent-jobs.ts` (rules in `shared/silent-jobs.ts`) is fed by the recorder's minute listing: no subscription,
+  no timer, memory only for the agents listed now. An agent whose row changed while Paseo counts background work for it
+  has its job list read once (`listAgentBackgroundWork`; an agent that only waits is not read), so jobs are known by id.
+  Paseo's own items (`PASEO_OWN`: a pull request watch, a heartbeat) end without a notification and never count. When a
+  known job is gone and the agent has then been idle `SILENT_IDLE_MS` (60 s), its timeline is read back to when the job
+  was last seen (`timelineSince`; can't be read that far = nothing is sent). A `task_notification` or the agent's own
+  stop call with that job's id accounts for it; what nothing accounts for gets, by name and start time,
   one message (`silentJobsText`), never retried. A notification that arrived counts as delivered whatever happened to
   its turn: Session Guard's continuation names one it stopped (`hold-ends-accounted`), so nothing here repeats it. Never
   into a held session (its drop waits for the hold to end), a closed or archived one, Codex (no notifications), or a
   publish helper; a drop not checked within `SILENT_LOOK_BACK_MS` (2 h) is forgotten. This send is its own, neither
   Smart Compact's `sendToAgent` nor a Session Guard message. `wakeOnSilentJobs` (default on) turns it off. Root cause
   (2026-12): about 5% of background jobs ended with no notification and their agents sat idle, up to many hours.
+  Until 3.13 it compared counts, not jobs: every merged pull request an agent watched read as a lost job (2026-12-28).
   Tests: `silent-jobs.test.ts` (a Layer A replay of that shape, plus the "job ended inside a hold" case).
 - **Invariant (`a-move-never-drops-work`): a ZeroSub move that cut off a running turn or ended background jobs is
   followed by exactly one moved continuation once the agent is idle, unless someone already carried on.** A move
@@ -616,7 +619,7 @@
   (`SilentJobs.handBackMoves`, `server/silent-jobs.ts`), with the agent's row from the listing before. A move that
   found it running or with jobs waits until it is idle `SILENT_IDLE_MS`; then one timeline read (`movedLoss`) says
   whether the turn was cut mid-way (its last entry before the reopen is not an answer, and nothing answered since) and
-  how many jobs ended unheard, and one message (`movedText`) names both. Nothing is sent when a new message arrived
+  which jobs ended unheard, and one message (`movedText`) names both. Nothing is sent when a new message arrived
   since (ZeroSub's continue, a person, another agent), the session is held (the guard owns it), it is gone or archived,
   or the move is older than `SILENT_LOOK_BACK_MS`. A job drop within `MOVE_COVERS_MS` (10 min) of such a move is the
   move's, never a second message. `wakeAfterMoves` (default on) turns it off. Root cause (2026-12-16): a wave of moves

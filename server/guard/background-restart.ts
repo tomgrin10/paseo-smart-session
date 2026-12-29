@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { guardSend, type GuardClient } from "./client.ts";
 import { jobName, waitsOnBackground } from "../../shared/guard/hold.ts";
 import type { Agent } from "../../shared/guard/policy.ts";
+import { PASEO_OWN } from "../../shared/silent-jobs.ts";
 import { markKilledTold } from "../hooklib/killed-jobs.mjs";
 import { readTurnEnd, turnEndPath } from "../hooklib/turn-end.mjs";
 
@@ -34,8 +35,6 @@ export function backgroundRestartText(names: readonly string[]): string {
   const list = names.length === 0 ? "" : `: ${names.slice(0, LISTED).join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
   return `${BACKGROUND_RESTART_LEAD}${list}. ${BACKGROUND_RESTART_TAIL}`;
 }
-/** Ids of background work the daemon runs itself (a heartbeat, a pull request watch), not the session's process. */
-const PASEO_OWN = /^(heartbeat|daemon):/;
 /**
  * How old a note may be and still count. It is as old as the outage: a host that stalls out of memory runs no pass
  * for a while, and then it is down (24 minutes on 2026-12-28), or it is off overnight. Older means passes had
