@@ -26,8 +26,8 @@ import { queueLastResort } from "./last-resort.ts";
 import { heldAgents } from "./idle-compact.ts";
 import { sweepSessionLines } from "./session-lines.ts";
 import { readSettings } from "./settings.ts";
-import { silentJobs } from "./silent-jobs.ts";
-import { SILENT_TAIL } from "../shared/silent-jobs.ts";
+import { silentJobs, type TimelinePage } from "./silent-jobs.ts";
+import { SILENT_PAGE } from "../shared/silent-jobs.ts";
 import { contextHub } from "./context-push.ts";
 import { readZeroSub } from "./guard/zerosub.ts";
 import { onUsageListing } from "./usage-source.ts";
@@ -263,7 +263,8 @@ async function pollDaemon(snapshot: ZeroSubSnapshot | null): Promise<void> {
       enabled: async () => (await readSettings()).wakeOnSilentJobs,
       movesEnabled: async () => (await readSettings()).wakeAfterMoves,
       held: heldAgents,
-      tail: (agentId) => client.fetchAgentTimeline(agentId, { direction: "tail", limit: SILENT_TAIL, projection: "canonical" }),
+      jobs: async (agentId) => await client.listAgentBackgroundWork?.(agentId) ?? null,
+      page: async (agentId, cursor) => await client.fetchAgentTimeline(agentId, { direction: cursor ? "before" : "tail", ...(cursor ? { cursor } : {}), limit: SILENT_PAGE, projection: "canonical" }) as TimelinePage,
       send: async (agentId, text) => { await sendToAgent(client, agentId, text, { steer: true }); },
       log: (line) => console.log(`[smart-session] ${line}`),
     }, Date.now(), moves);

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { guardSend, type GuardClient } from "./client.ts";
 import { jobName, waitsOnBackground } from "../../shared/guard/hold.ts";
 import type { Agent } from "../../shared/guard/policy.ts";
+import { PASEO_OWN } from "../../shared/silent-jobs.ts";
 import { markKilledTold } from "../hooklib/killed-jobs.mjs";
 
 /**
@@ -29,8 +30,6 @@ export function backgroundRestartText(names: readonly string[]): string {
   const list = names.length === 0 ? "" : `: ${names.slice(0, LISTED).join("; ")}${more > 0 ? `; and ${more} more` : ""}`;
   return `${BACKGROUND_RESTART_LEAD}${list}. ${BACKGROUND_RESTART_TAIL}`;
 }
-/** Ids of background work the daemon runs itself (a heartbeat, a pull request watch), not the session's process. */
-const PASEO_OWN = /^(heartbeat|daemon):/;
 /** Noted this recently before the restart: a pass runs every few seconds, so older means stale. */
 export const BACKGROUND_RECENT_MS = 10 * 60_000;
 /** How many sessions one pass wakes, and the least time between two passes that wake any. */
