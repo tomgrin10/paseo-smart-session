@@ -11,7 +11,7 @@
  * Shared with the server bundle (the governor), so it stays dependency-free like the rest of `server/hooklib/`.
  */
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { pluginDir } from "./pointer.mjs";
@@ -25,13 +25,27 @@ function claimPath(requestId) {
  * Claims the continuation of `requestId` for `by` ("governor", "queued", "prompt" or "stale"). True only for the one caller
  * that created the claim; false when someone already has it or the claim could not be written (then nobody
  * delivers it from here, which is better than twice).
+ *
+ * The claim appears whole: written beside its place, then linked there, which fails when one exists. Root cause
+ * (2026-12-29): it was created and then filled, and a reader in between recorded the wrong one as having sent it.
  */
 export function claimContinuation(requestId, by, now = Date.now()) {
   const path = claimPath(requestId);
   if (path === null) return false;
   try {
     mkdirSync(join(pluginDir(), "continuations"), { recursive: true });
-    writeFileSync(path, JSON.stringify({ by, at: new Date(now).toISOString() }), { encoding: "utf8", flag: "wx" });
+    const text = JSON.stringify({ by, at: new Date(now).toISOString() });
+    const temporary = `${path}.${process.pid}.tmp`;
+    try {
+      writeFileSync(temporary, text, "utf8");
+      linkSync(temporary, path);
+    } catch (error) {
+      // A file system without links: the old way, still one winner.
+      if (error?.code === "EEXIST") return false;
+      writeFileSync(path, text, { encoding: "utf8", flag: "wx" });
+    } finally {
+      rmSync(temporary, { force: true });
+    }
     return true;
   } catch {
     return false;

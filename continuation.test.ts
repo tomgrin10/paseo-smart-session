@@ -11,7 +11,7 @@
 import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
@@ -259,6 +259,27 @@ test("the hook and the governor racing for one continuation deliver it exactly o
     const [done] = await items();
     assert.equal(done.resumedVia, sends.length === 1 ? "sent" : "prompt");
   }
+});
+
+test("a claim is never seen half written: whoever reads it knows who has it", async () => {
+  const dir = home();
+  const { readClaim } = await import("./server/hooklib/continuation.mjs");
+  const count = 1_500;
+  const code = `const { claimContinuation } = await import("./server/hooklib/continuation.mjs"); for (let i = 0; i < ${count}; i++) if (!claimContinuation("req-" + i, "prompt") || claimContinuation("req-" + i, "governor")) process.exit(1);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, PASEO_HOME: dir }, stdio: "inherit" });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  const seen = new Set<string>();
+  const deadline = Date.now() + 20_000;
+  for (let i = 0; i < count && Date.now() < deadline; i++) {
+    for (let spins = 0, claim = null; claim === null && Date.now() < deadline; spins++) {
+      claim = readClaim(`req-${i}`);
+      if (claim !== null) seen.add(claim.by);
+      else if (spins % 200 === 199) await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  assert.equal(await closed, 0, "one claim each");
+  assert.deepEqual([...seen], ["prompt"]);
+  assert.equal(readdirSync(join(dir, "plugin-data", "smart-session", "continuations")).length, count, "no leftovers");
 });
 
 test("a /compact the person typed is never followed by a continuation", async () => {
