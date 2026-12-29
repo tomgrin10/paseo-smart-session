@@ -225,24 +225,35 @@ export async function resolvePluginDir(options: { version?: string } = {}): Prom
 const SHIM_MARKER = "/plugin-data/smart-session/hooks/";
 
 /**
+ * A path, or a hook command that names one, with Windows' backslashes as slashes, for comparing only. Other text stays
+ * as it is: in a POSIX command a backslash is a quote's escape.
+ *
+ * Invariant (`hooks-registered-once`): a load recognises every entry it wrote. Root cause (#166): `join()` writes
+ * `hooks\ask-compact.mjs` on Windows, the checks looked for `hooks/`, so each load kept its old entries and added new ones.
+ */
+const slashed = (text: string): string => (/hooks\\|^[A-Za-z]:\\|^\\\\/.test(text) ? text.replaceAll("\\", "/") : text);
+
+/**
  * Whether a hook command is one of ours, wherever it was installed from. With `own` (this load's
  * shim directory), a shim in another Paseo home's data directory is that home's, not ours: a second
  * install against a sandbox PASEO_HOME shares `~/.claude/settings.json` with the real one, and once
  * stripped the real install's hooks as its own (2026-11-17, a harness load with `installHooks` off).
  */
-function isOurs(command: unknown, own?: string | null): boolean {
-  if (typeof command !== "string") return false;
+function isOurs(written: unknown, own?: string | null): boolean {
+  if (typeof written !== "string") return false;
+  const command = slashed(written);
   if (!OUR_SCRIPTS.some((script) => command.includes(`hooks/${script}`))) return false;
   if (typeof own !== "string" || !command.includes(SHIM_MARKER)) return true;
   // The whole path, from its opening quote or space: one home's path can end another's ("/a/paseo" in "/b/a/paseo").
-  const dir = `${own.replace(/\/+$/, "")}/`;
+  const dir = `${slashed(own).replace(/\/+$/, "")}/`;
   return command.startsWith(dir) || ["'", '"', " "].some((before) => command.includes(`${before}${dir}`));
 }
 
 /** The shim directory a Smart Session hook command runs from, when it names one in a Paseo home's data directory. */
-function shimDirOf(command: unknown): string | null {
-  if (typeof command !== "string" || !OUR_SCRIPTS.some((script) => command.includes(`hooks/${script}`))) return null;
-  const match = /'([^']*?\/plugin-data\/smart-session\/hooks)\//.exec(command) ?? /(?:^|[\s"])(\/[^\s'"]*\/plugin-data\/smart-session\/hooks)\//.exec(command);
+function shimDirOf(written: unknown): string | null {
+  const command = typeof written === "string" ? slashed(written) : "";
+  if (!OUR_SCRIPTS.some((script) => command.includes(`hooks/${script}`))) return null;
+  const match = /'([^']*?\/plugin-data\/smart-session\/hooks)\//.exec(command) ?? /(?:^|[\s"])((?:[A-Za-z]:)?\/[^\s'"]*\/plugin-data\/smart-session\/hooks)\//.exec(command);
   return match ? match[1]! : null;
 }
 
@@ -325,7 +336,7 @@ export function reconcile(
   owner = true,
 ): HookMap {
   const next: HookMap = {};
-  const ownDir = typeof own === "string" ? own.replace(/\/+$/, "") : null;
+  const ownDir = typeof own === "string" ? slashed(own).replace(/\/+$/, "") : null;
   // A load that doesn't own the file changes nothing in it, not even its own entries: they may be the working
   // hooks of a custom-home install from before ownership existed. The owner manages its own entries whatever
   // else is there, keeps a live home's, and removes a gone home's (its shim folder no longer exists).
