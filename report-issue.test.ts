@@ -152,7 +152,9 @@ test("report-issue-costs-no-standing-context: report_issue is one short line, th
   assert.ok(REPORT_DESCRIPTION.length <= MAX_DESCRIPTION);
   const tools = agentTools({ agentId: "a", call: async () => ({}) });
   assert.ok(tools.report_send.description.length <= MAX_DESCRIPTION, tools.report_send.description);
-  assert.deepEqual(Object.keys((tools.report_issue.inputSchema as { properties: object }).properties).sort(), Object.keys(reportInputSchema.shape).sort());
+  // The kit's report sessions and local destination are off here, so agents aren't shown their arguments.
+  const unused = ["end", "reason", "destination"];
+  assert.deepEqual(Object.keys((tools.report_issue.inputSchema as { properties: object }).properties).sort(), Object.keys(reportInputSchema.shape).filter((key) => !unused.includes(key)).sort());
   // Nothing else an agent always sees mentions reporting: hooks, their libraries, the stdio server's instructions.
   for (const dir of ["hooks", "server/hooklib"]) for (const f of readdirSync(dir).filter((f) => f.endsWith(".mjs"))) {
     assert.ok(!/report_issue|report (a|an) (bug|issue)/i.test(readFileSync(join(dir, f), "utf8")), `${dir}/${f} talks about reporting`);

@@ -1,4 +1,4 @@
-// Vendored from paseo-plugin-kit v0.5.0-beta.0 (call-plugin/attention.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
+// Vendored from paseo-plugin-kit v0.5.1-beta.7 (call-plugin/attention.ts). Do not edit; change the kit and run `paseo-kit vendor call-plugin <dir>`.
 import type { CallPlugin } from "./index.ts";
 
 /**
@@ -19,7 +19,21 @@ export interface AttentionItem {
   title: string;
   detail?: string;
   severity: "warning" | "critical";
-  action?: { label: string; plugin: string; rpc: string; input?: unknown };
+  action?: AttentionAction;
+}
+
+/** The row's one button: calls `plugin`/`rpc` (the sender's own) with `input`. */
+export interface AttentionAction {
+  label: string;
+  plugin: string;
+  rpc: string;
+  input?: unknown;
+  /** "link": the RPC answers `{ url }` (https) and the press opens it, so a link is minted fresh on every press. */
+  opens?: "link";
+  /** One input on the row, merged into `input` under `name` for that one call. The value is never kept by Follow-up. */
+  field?: { name: string; label: string; placeholder?: string; secret?: boolean; /** The button's words once the field has text. */ submitLabel?: string };
+  /** Called on the same plugin when the row is removed; without it Remove only hides the row. */
+  dismissRpc?: string;
 }
 
 export const ATTENTION_PLUGIN = "follow-up";
@@ -38,7 +52,7 @@ export interface AttentionReporterOptions {
 
 const realTimer = (run: () => void, ms: number) => {
   const handle = setTimeout(run, ms);
-  handle.unref?.();
+  (handle as { unref?: () => void }).unref?.(); // a number where DOM or React types replace Node's setTimeout
   return { cancel: () => clearTimeout(handle) };
 };
 
