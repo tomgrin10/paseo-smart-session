@@ -9,6 +9,7 @@ import { ghApi, githubRepo, reportPrompt, smartSessionReporter, stateSection, ty
 import { LogRing } from "./server/report-issue/diagnostics.ts";
 import { MAX_DESCRIPTION, reportInputSchema, reportToolDescription } from "./server/report-issue/index.ts";
 import { Redactor } from "./server/report-issue/redact.ts";
+import { reportHost } from "./server/report-host.ts";
 import { reportTargets, sendReport, type ReportPaseo } from "./server/report-send.ts";
 import { REPORT_REPO } from "./shared/report-issue.ts";
 
@@ -83,7 +84,7 @@ test("report-issue-never-carries-secrets: the dry run of a Smart Session bug str
   assert.ok(String(out.url).startsWith(`https://github.com/${REPORT_REPO}/issues/new?`));
 });
 
-test("no-report-without-its-names: every draft and link reads the names with its own call's API, and a failed read refuses", async () => {
+test("no-report-without-its-names: every draft and link reads the names anew, and a failed read refuses", async () => {
   const reporter = smartSessionReporter(deps());
   const typed = "Billing retries stops when Fix the checkout flow runs in acme/app";
   const fields = { title: "It stops", what_happened: typed, steps: ["Run it"], expected: "It runs.", actual: "It stops." };
@@ -99,6 +100,47 @@ test("no-report-without-its-names: every draft and link reads the names with its
   }
   // The steps carry no words of the report, so they need no names.
   assert.equal((await reporter.run(named({ agents: { list: closed } }), "agent-1", { kind: "bug" })).stage, "procedure");
+});
+
+/** A daemon with one workspace without a project, and more agents than one page holds. */
+function daemon() {
+  const agents = [...Array.from({ length: 200 }, (_, i) => ({ id: `a${i}`, title: `Agent ${i}`, provider: "claude", status: "closed", workspaceId: "w1" })),
+    { id: "kettle", title: "Copper kettle", provider: "claude", model: "opus", status: "idle", workspaceId: "w2", createdAt: "2026-12-29T09:00:00Z" }];
+  const calls: unknown[] = [];
+  const client = {
+    fetchAgents: async ({ page }: { page: { cursor?: string } }) => page.cursor
+      ? { entries: agents.slice(200).map((agent) => ({ agent, project: null })), pageInfo: { hasMore: false, nextCursor: null } }
+      : { entries: agents.slice(0, 200).map((agent) => ({ agent })), pageInfo: { hasMore: true, nextCursor: "p2" } },
+    fetchWorkspaces: async () => ({ entries: [{ id: "w1", name: "acme" }, { id: "w2", name: "Lantern notes", projectId: null, projectRootPath: null, workspaceDirectory: "/managed/w2" }] }),
+    sendMessage: async (...args: unknown[]) => { calls.push(["send", args[0], args[1]]); },
+    createAgent: async (options: unknown) => { calls.push(["create", options]); return { id: "new-1" }; },
+  };
+  return { client, calls, host: reportHost((work) => work(client as never)) };
+}
+
+test("report-sees-every-name: names come from every page and from workspaces without a project", async () => {
+  const { host, client } = daemon();
+  const url = decodeURIComponent((await smartSessionReporter(deps()).manualLink(host, "bug", "Lantern notes stops at Copper kettle and Agent 7")).url.replace(/\+/g, " "));
+  for (const leak of ["Lantern notes", "Copper kettle", "Agent 7"]) assert.ok(!url.includes(leak), `${leak} leaked`);
+  client.fetchAgents = async () => ({ entries: [], pageInfo: { hasMore: true, nextCursor: "p2" } });
+  await assert.rejects(host.agents.list(), /did not end/);
+});
+
+test("report-sees-every-name: a report can go to an agent, or a new one, in a workspace without a project", async () => {
+  const { host, calls } = daemon();
+  const targets = await reportTargets(host, { agentId: "kettle", workspaceId: "w2" });
+  assert.equal(targets.defaultId, "kettle");
+  assert.equal(targets.newAgentWorkspace?.id, "w2");
+  await sendReport(host, { kind: "bug", text: "It stops", agentId: "kettle" });
+  assert.deepEqual(calls[0], ["send", "kettle", reportPrompt("bug", "It stops")]);
+  await sendReport(host, { kind: "bug", text: "It stops", newAgentWorkspaceId: "w2" });
+  assert.deepEqual(calls[1], ["create", { config: { provider: "claude", model: "opus", cwd: "/managed/w2", title: "Report a Smart Session bug" }, workspaceId: "w2", initialPrompt: reportPrompt("bug", "It stops") }]);
+});
+
+test("report-sees-every-name: no report handler uses the host's plugin client", () => {
+  const source = readFileSync("index.server.ts", "utf8");
+  const body = source.slice(source.indexOf("function contributeReport"));
+  assert.ok(!/context/.test(body.slice(0, body.indexOf("\n}")).replace(/^\s*\/\/.*$/gm, "")));
 });
 
 test("report-issue-never-carries-secrets: the vendored Redactor turns an account email into <email>", () => {

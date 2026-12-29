@@ -480,7 +480,9 @@
   in a workspace without a project out of `fetchAgents`, and answers `fetchAgent` with null, for a client that doesn't
   (`server/daemon.ts` `clientOptions`). A missing agent looks like one a restart closed, so nothing errors: requests wait
   `LOST_CAP_MS`, and the last resort and Session Guard skip it. For such an agent the listing's `project` is null; read
-  only `entries[].agent`. Root cause it fixes (2026-12-23) is at the code. Test: `daemon-connection.test.ts`.
+  only `entries[].agent`. Root cause it fixes (2026-12-23) is at the code. Test: `daemon-connection.test.ts`. The host's
+  own plugin client (`context.paseo`) doesn't declare it: never read from it who exists (`report-sees-every-name`,
+  `server/report-host.ts`); null or absence there means unknown, not gone.
 - **Invariant (`one-place-resolves-the-lines`): a session's end-of-turn, mid-turn and last-resort lines and its hard
   limit come from `linesFor` (`shared/session-lines.mjs`), for everyone.** Plain JavaScript, because the hooks run it as
   it is; the server and the client import the same file. One session can have its own lines (the pop-up's Change, or
