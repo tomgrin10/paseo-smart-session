@@ -221,7 +221,7 @@ test("(a,b) every account full: the guard pauses first; B getting room keeps the
   f.at(T0 + 5 * HOUR + 2 * MIN);
   f.zs.read("claude-a", { at: f.now, fiveHour: 0, fiveResets: T0 + 10 * HOUR });
   await f.engine.tick(); await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "one continuation, on A");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "one continuation, on A");
   assert.equal(f.zs.sessions.x, "claude-a");
   assert.equal((await f.pauses())[0]!.phase, "resumed");
 });
@@ -273,7 +273,7 @@ test("(c) every account out after the notice, then A resets first: one continuat
   f.zs.read("claude-a", { at: f.now, fiveHour: 0, fiveResets: T0 + 7 * HOUR });
   await f.engine.tick();
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`]);
   assert.equal(f.zs.sessions.x, "claude-a", "it stays where it was");
   assert.equal((await f.pauses())[0]!.phase, "resumed");
 });
@@ -580,7 +580,7 @@ test("a running session ZeroSub can move is stopped in the foreground, never fro
   f.agent.status = "idle";
   f.at(T0 + 30_000);
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "continued on B, well before A's reset");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "continued on B, well before A's reset");
   assert.equal((await f.pauses())[0]!.phase, "resumed");
 });
 
@@ -667,7 +667,7 @@ test("invariant: a hold shows the earliest reset across the accounts it could us
   f.zs.move("x", "claude-b", f.now + 10_000); // ZeroSub's next move-off pass.
   f.at(f.now + 15_000);
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "continued once");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "continued once");
   assert.equal(f.zs.sessions.x, "claude-b", "on the account the hold named");
   assert.equal((await f.pauses())[0]!.phase, "resumed");
 });
@@ -835,7 +835,7 @@ test("seam C invariant: a running session at the guard's threshold is moved to a
   const [pause] = await f.pauses();
   f.at(T0 + 30_000);
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "continued on B");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "continued on B");
   assert.equal(f.zs.sessions.x, "claude-b");
 });
 
@@ -1393,7 +1393,7 @@ test("idle-jobs-run: the turn a finished job starts on the full account is stopp
   assert.equal((await f.pauses())[0]!.idle, undefined, "now there is work to continue");
   f.zs.move("x", "claude-b", T0 + 31 * MIN);
   await tickAt(T0 + 32 * MIN);
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`]);
   assert.ok(f.sent[0]!.startsWith(MOVED_LEAD), "it says it moved, not that the window reset");
 });
 
@@ -1558,7 +1558,7 @@ test("hold-ends-accounted: a notification that arrives during a hold is interrup
   f.zs.move("x", "claude-b", T0 + 31 * MIN);
   await tickAt(T0 + 32 * MIN);
   await tickAt(T0 + 33 * MIN);
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "the notification is not lost");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "the notification is not lost");
   assert.match(f.sent[0]!, /1 message reached this session while it was held/);
 });
 
@@ -1601,7 +1601,7 @@ test("hold-ends-accounted: a background job's end notification during a hold is 
   f.zs.move("x", "claude-b", f.now + 5_000);
   f.at(f.now + 15_000);
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`]);
   assert.match(f.sent[0]!, /1 message reached this session while it was held; Session Guard stopped the turn it started, so read it above and act on it now\./);
   assert.equal((await f.pauses())[0]!.heldMessages, 1);
 });
@@ -1642,7 +1642,7 @@ test("a-guard-hold-always-hands-back: a move by ZeroSub's own mover, never asked
   await f.engine.tick();
   f.at(T0 + 50 * MIN);
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "exactly one continuation, never a second");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "exactly one continuation, never a second");
   assert.ok(f.sent[0]!.startsWith(MOVED_LEAD), "it says the session moved");
   const [ended] = await f.pauses();
   assert.deepEqual([ended!.followUp?.outcome, ended!.followUp?.reason], ["sent", "moved"]);
@@ -1664,7 +1664,7 @@ test("a-guard-hold-always-hands-back: a move that lands more than five minutes a
   f.at(f.now + 30_000);
   await f.engine.tick();
   await f.engine.tick();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`]);
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`]);
   assert.ok(f.sent[0]!.startsWith(MOVED_LEAD));
 });
 
@@ -1745,7 +1745,7 @@ test("closed-hold-reopens-with-room invariant: a closed hold continues once anot
   await f.engine.tick();
   await f.engine.tick();
   const [pause] = await f.pauses();
-  assert.deepEqual(f.continuations(), [`guard:continue:${pause!.id}`], "reopened once; ZeroSub opens it where there is room");
+  assert.deepEqual(f.continuations(), [`guard:continue:smart-session-${pause!.id}`], "reopened once; ZeroSub opens it where there is room");
   assert.equal(pause!.phase, "resumed");
 });
 

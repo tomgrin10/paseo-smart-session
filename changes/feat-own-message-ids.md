@@ -1,0 +1,1 @@
+- Every message Smart Session sends into a chat now carries an id that says it came from Smart Session, so other plugins don't take it for yours.

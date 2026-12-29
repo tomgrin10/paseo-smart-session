@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { ownMessageId, type OwnMessageId } from "./message-id.ts";
 import { sendQueued, type TurnBehavior } from "./send-queued.ts";
 import { reportPrompt } from "./report-issue-adapter.ts";
 import type { ReportKind, SendTargets } from "../shared/report-send.ts";
@@ -11,7 +11,7 @@ import type { ReportKind, SendTargets } from "../shared/report-send.ts";
 type Agent = { id: string; title?: string | null; provider: string; model?: string | null; status: string; workspaceId?: string | null; archivedAt?: string | null; internal?: boolean; labels?: Record<string, string>; createdAt?: string; lastUserMessageAt?: string | null };
 type Workspace = { id: string; name?: string | null; title?: string | null; archivingAt?: string | null; internal?: boolean; background?: boolean };
 export type ReportPaseo = {
-  agents: { list(o?: unknown): Promise<{ entries: { agent: Agent }[] }>; ref(id: string): { send(text: string, o?: { messageId?: string; activeTurnBehavior?: TurnBehavior }): Promise<void> } };
+  agents: { list(o?: unknown): Promise<{ entries: { agent: Agent }[] }>; ref(id: string): { send(text: string, o: { messageId: OwnMessageId; activeTurnBehavior?: TurnBehavior }): Promise<void> } };
   workspaces: { list(o?: unknown): Promise<{ entries: Workspace[] }>; ref(id: string): { agents: { create(o: { config: { provider: string }; title?: string; prompt?: string }): Promise<{ id: string }> } } };
 };
 export type ReportSendInput = { kind: ReportKind; text: string; error?: string | null; agentId?: string; newAgentWorkspaceId?: string };
@@ -54,7 +54,7 @@ export async function sendReport(paseo: ReportPaseo, input: ReportSendInput): Pr
   if (agentId) {
     const agent = agents.find((a) => a.id === agentId);
     if (!agent || !live(agent)) throw new Error("That agent isn't available any more. Pick another one.");
-    const messageId = randomUUID();
+    const messageId = ownMessageId();
     await sendQueued((activeTurnBehavior) => paseo.agents.ref(agentId).send(prompt, { messageId, activeTurnBehavior }), "steer");
     return { agentId, title: agent.title || "the agent", started: false };
   }

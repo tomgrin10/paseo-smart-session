@@ -1,5 +1,6 @@
 import type { Agent, Usage } from "../../shared/guard/policy.ts";
 import type { ListedPlugin } from "./standalone.ts";
+import { ownMessageId, type OwnMessageId } from "../message-id.ts";
 import { sendQueued, type TurnBehavior } from "../send-queued.ts";
 
 /**
@@ -26,7 +27,7 @@ export interface GuardClient {
   /** What `backgroundWork` counts, item by item. */
   listAgentBackgroundWork?(agentId: string): Promise<readonly { id: string; kind: string; description: string | null; command?: string }[]>;
   cancelAgent(agentId: string): Promise<void>;
-  sendMessage(agentId: string, text: string, options?: { messageId: string; activeTurnBehavior?: TurnBehavior }): Promise<unknown>;
+  sendMessage(agentId: string, text: string, options: { messageId: OwnMessageId; activeTurnBehavior?: TurnBehavior }): Promise<unknown>;
 }
 
 export type Connect = <T>(work: (client: GuardClient) => Promise<T>) => Promise<T>;
@@ -54,5 +55,5 @@ export async function openAgents(client: GuardClient, stopped: () => boolean): P
 
 /** The one way Session Guard sends an agent a message: queued, so it never replaces a turn (`sends-never-replace`). */
 export async function guardSend(client: GuardClient, agentId: string, text: string, messageId: string): Promise<void> {
-  await sendQueued((activeTurnBehavior) => client.sendMessage(agentId, text, { messageId, activeTurnBehavior }), "steer");
+  await sendQueued((activeTurnBehavior) => client.sendMessage(agentId, text, { messageId: ownMessageId(messageId), activeTurnBehavior }), "steer");
 }

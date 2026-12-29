@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 
+import { ownMessageId } from "./server/message-id.ts";
 import type { AgentRow, DaemonClient } from "./server/daemon.ts";
 import { compactOutcome, conversationFull, DROPPED_NOTICE, FULL_LIMIT, fullFailure, handlesProvider, planFull, resentText, type TimelineEntry } from "./shared/full.ts";
 import { LOST_CAP_MS, type CompactionRequest } from "./shared/governor.ts";
@@ -82,7 +83,7 @@ function paseo(o: { compact?: "works" | "fails" | "silent" | "throws" | "cancell
     readAgents: async () => (world.listed ? [agent()] : []),
     sendToAgent: async (c: DaemonClient, agentId: string, text: string, options?: { messageId?: string }) => {
       if (world.compact === "throws") throw new Error("Paseo refused it");
-      await c.sendMessage(agentId, text, options);
+      await c.sendMessage(agentId, text, { ...options, messageId: ownMessageId(options?.messageId) });
     },
     daemonVersion: () => "0.22.4",
     readPlan, readCompactOutcome, readFreed, resend,

@@ -25,7 +25,7 @@ import {
 } from "../shared/governor.ts";
 import { claimContinuation, readClaim, releaseClaim } from "./hooklib/continuation.mjs";
 import { compactedAfter, queue } from "./compaction-queue.ts";
-import { randomUUID } from "node:crypto";
+import { ownMessageId } from "./message-id.ts";
 import { readCompactionEvents, type CompactionEvent } from "./compaction-events.ts";
 import { sessionLines } from "./session-lines.ts";
 import { readSettings } from "./settings.ts";
@@ -321,7 +321,7 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
       // Before the send: one that throws may still have arrived.
       sentTo.add(item.agentId);
       try {
-        const queued = { compactId: randomUUID(), continuationId: randomUUID() };
+        const queued = { compactId: ownMessageId(), continuationId: ownMessageId() };
         const leftAt = Date.now(); // Before the send: what it did may be in the timeline by the time Paseo answers.
         const waits = await io.sendToAgent(client, item.agentId, compactionInstructions(claimed ?? item), { messageId: queued.compactId }) === true;
         const deliveredAt = new Date().toISOString();

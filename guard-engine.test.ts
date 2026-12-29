@@ -62,7 +62,7 @@ test("100% pauses running work and resumes once in the same conversation after a
   assert.deepEqual(f.calls.stopped, ["a"]); assert.deepEqual(f.calls.sent, []);
   const pause = (await f.store.read()).pauses[0]; assert.equal(pause.phase, "waiting");
   f.reset(); await f.engine.tick(); await f.engine.tick();
-  assert.deepEqual(f.calls.sent, ["a"]); assert.equal(f.calls.ids[0], pause.id);
+  assert.deepEqual(f.calls.sent, ["a"]); assert.equal(f.calls.ids[0], `smart-session-${pause.id}`);
   assert.equal((await f.store.read()).pauses[0].phase, "resumed");
 });
 test("confirmed pause and resume each write one durable timeline event", async t => {
@@ -558,7 +558,7 @@ test("confirmed native pauses survive abrupt and graceful daemon restarts, then 
     const second = new Engine(new Store(f.store.directory), async () => policyOf(), async work => work(f.client), () => end + 31_000,
       f.native.controller, async (_, n) => { events.push(n.data); });
     f.reset(); await second.recover(); await second.tick(); await second.tick(); await second.deliverTimeline();
-    assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [original.id]);
+    assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [`smart-session-${original.id}`]);
     const settled = (await f.store.read()).pauses[0]; assert.equal(settled.phase, "resumed");
     assert.ok(events.some(n => n.event === "recovery" && !n.native));
     assert.ok(events.some(n => n.event === "resumed" && !n.native));
@@ -617,7 +617,7 @@ test("gracefully closed snapshots survive changed daemon identities and reopen t
   const saved = (await f.store.read()).pauses[0]; assert.equal(saved.phase, "waiting");
   assert.equal(saved.closedOnRestart, true); assert.equal(saved.restartRecovery, true); assert.deepEqual(f.calls.sent, []);
   daemon = "different-boot:daemon-three"; await restarted.tick(); assert.equal((await f.store.read()).pauses[0].phase, "waiting");
-  f.reset(); await restarted.tick(); await restarted.tick(); assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [original.id]);
+  f.reset(); await restarted.tick(); await restarted.tick(); assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [`smart-session-${original.id}`]);
 });
 test("closing or archiving a session in the same daemon does not authorize reopening it", async t => {
   for (const action of ["closed", "archived"]) {
@@ -640,7 +640,7 @@ test("a quota hold outlives Paseo unloading the idle session, and continues the 
   assert.equal(kept.phase, "waiting"); assert.equal(kept.closedOnRestart, true); assert.notEqual(kept.restartRecovery, true);
   assert.match(kept.note ?? "", /unloaded this idle session/); assert.deepEqual(f.calls.sent, []);
   f.reset(); await f.engine.tick(); await f.engine.tick();
-  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [held.id]);
+  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [`smart-session-${held.id}`]);
 });
 test("a session closed in this daemon before the idle collector could have closed it still cancels its hold", async t => {
   for (const idleMinutes of [5, 59]) {
@@ -680,7 +680,7 @@ test("a turn refused at the weekly limit is held on the weekly window and contin
   clock = end + 31_000; f.time(clock); f.usage(reading(0, 100)); await f.engine.tick(); await f.engine.tick();
   assert.deepEqual(f.calls.sent, []); assert.equal((await f.store.read()).pauses[0].phase, "waiting");
   clock = weekEnd + 31_000; f.time(clock); f.usage(reading(0, 0, weekEnd + 7 * 24 * 3600_000)); await f.engine.tick(); await f.engine.tick();
-  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [held.id]);
+  assert.deepEqual(f.calls.sent, ["a"]); assert.deepEqual(f.calls.ids, [`smart-session-${held.id}`]);
 });
 test("a turn refused while the 5-hour window is full is still held on the 5-hour window", async t => {
   const f = await fixture(t); f.agents[0].status = "error"; f.agents[0].activeTurn = null;

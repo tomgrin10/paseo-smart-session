@@ -134,7 +134,9 @@ test("report-sees-every-name: a report can go to an agent, or a new one, in a wo
   await sendReport(host, { kind: "bug", text: "It stops", agentId: "kettle" });
   assert.deepEqual(calls[0], ["send", "kettle", reportPrompt("bug", "It stops")]);
   await sendReport(host, { kind: "bug", text: "It stops", newAgentWorkspaceId: "w2" });
-  assert.deepEqual(calls[1], ["create", { config: { provider: "claude", model: "opus", cwd: "/managed/w2", title: "Report a Smart Session bug" }, workspaceId: "w2", initialPrompt: reportPrompt("bug", "It stops") }]);
+  const { clientMessageId, ...created } = (calls[1] as [string, { clientMessageId?: string }])[1];
+  assert.match(String(clientMessageId), /^smart-session-./, "own-ids-say-so");
+  assert.deepEqual([(calls[1] as [string])[0], created], ["create", { config: { provider: "claude", model: "opus", cwd: "/managed/w2", title: "Report a Smart Session bug" }, workspaceId: "w2", initialPrompt: reportPrompt("bug", "It stops") }]);
 });
 
 test("report-sees-every-name: no report handler uses the host's plugin client", () => {
