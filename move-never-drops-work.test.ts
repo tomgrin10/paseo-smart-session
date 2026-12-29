@@ -16,6 +16,8 @@ const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 type Entry = { timestamp: string; item: Record<string, unknown> };
 
+const live = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `job${n}`, name: `"job${n}"`, startedAt: iso(T0) }));
+
 function setup(opts: { moves?: boolean; held?: () => boolean } = {}) {
   const agent = { status: "running" as AgentRow["status"], backgroundCount: 0, lastUserMessageAt: iso(T0 - 5 * MIN), updatedAt: T0 };
   const timeline: Entry[] = [{ timestamp: iso(T0 - 5 * MIN), item: { type: "user_message", text: "go" } }];
@@ -25,7 +27,8 @@ function setup(opts: { moves?: boolean; held?: () => boolean } = {}) {
     enabled: async () => true,
     movesEnabled: async () => opts.moves ?? true,
     held: async () => (opts.held?.() ? new Set(["m"]) : new Set()),
-    tail: async () => { tails++; return { entries: timeline }; },
+    jobs: async () => live(agent.backgroundCount).map((job) => ({ id: job.id, kind: "shell", description: job.id, startedAt: job.startedAt })),
+    page: async () => { tails++; return { entries: timeline, hasOlder: false }; },
     send: async (_id, text) => { sent.push(text); },
     log: () => undefined,
   };
@@ -48,7 +51,7 @@ test("a-move-never-drops-work: a move that cut off a running turn sends one move
   await w.tick(T0 + 2 * MIN);
   await w.tick(T0 + 3 * MIN);
   await w.tick(T0 + 30 * MIN);
-  assert.deepEqual(w.sent, [movedText({ turn: true, jobs: 0 })], "exactly once");
+  assert.deepEqual(w.sent, [movedText({ turn: true, jobs: [] })], "exactly once");
 });
 
 test("a-move-never-drops-work: jobs the move ended are named in that one message, never again as a silent job end", async () => {
@@ -60,7 +63,7 @@ test("a-move-never-drops-work: jobs the move ended are named in that one message
   // The reopen ended both jobs; the listing shows it a tick late.
   w.agent.backgroundCount = 0;
   for (let t = T0 + 2 * MIN; t <= T0 + 20 * MIN; t += MIN) await w.tick(t);
-  assert.deepEqual(w.sent, [movedText({ turn: false, jobs: 2 })], "one message, naming both jobs");
+  assert.deepEqual(w.sent, [movedText({ turn: false, jobs: live(2) })], "one message, naming both jobs");
 });
 
 test("a-move-never-drops-work: no message when someone carried on, the work had finished, or the session is held", async () => {
