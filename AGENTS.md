@@ -819,6 +819,15 @@
   unattended stop or a `background-restart` note is about it. One that can't be read is left as it is until the next
   pass, never taken as gone. Root cause (2026-12-25): every 15 s it listed them all, megabytes for a handful of open ones. Test
   hosts filter as Paseo does (`listedBy` in `test-listing.ts`). Tests: `guard-engine.test.ts`.
+- **Invariant (`a-pass-asks-only-what-moved`): a guard pass doesn't ask the daemon again for what can't have moved.**
+  A pass runs every 15 s and at every turn start and end. While it governs it goes by the last plugin list without an
+  enabled standalone plugin for 5 minutes (`STANDALONE_RECHECK_MS`) and by the last `provider.usage.list` for one
+  (`USAGE_RECHECK_MS`; Paseo keeps each report for five), both through `Kept` (`server/guard/keep.ts`). A guard that
+  doesn't govern always asks for the plugin list, so the lock is never taken on an old answer; a settings change asks
+  both again and a failed turn the usage. The cost: a standalone plugin turned on while this one governs is noticed up
+  to 5 minutes later. It pauses nothing meanwhile (one lock), but turned off again before that, its teardown lets
+  paused sessions go. Root cause (2026-12-29): on a busy daemon these two were among the most frequent slow requests.
+  Tests by that name in `guard-host.test.ts`.
 - **Invariant (`one-move-per-hold`): one hold moves a session once.** A hold that can end where the session is now
   (`ready`: ZeroSub moved it, or its own account has room) is never asked about again, and after `moved`, `pending` or
   `in_progress` no other target is asked for `IN_FLIGHT_MS`: ZeroSub's state may still name the old account. Resume now
