@@ -61,7 +61,7 @@ export class RestartWatch {
     if (!daemon) return;
     await this.connect(async (client) => {
       const agents = await openAgents(client, () => !this.on);
-      if (!this.on || (!this.release && !await this.restart.matters(client, agents))) return;
+      if (!this.on || (!this.release && !await this.restart.matters(client, agents, daemon))) return;
       // Held by another install: it does the waking, and this one asks again next time.
       this.release ??= await this.options.claim();
       if (this.on) await this.restart.pass(client, agents, daemon, await this.options.held());

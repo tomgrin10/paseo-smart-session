@@ -47,7 +47,15 @@ const LOADING_MS = 10 * 60_000;
 export const WAKES_PER_PASS = 3;
 export const WAKE_GAP_MS = 30_000;
 
+/**
+ * `restart-check-asks-what-moved`: how long a session's answer about its running work is gone by while its row in the
+ * listing stays the same, and how long after the row moved every pass still asks (a subagent can register just after).
+ */
+export const WORK_RECHECK_MS = 60_000;
+export const WORK_SETTLE_MS = 20_000;
+
 interface Job { id: string; name: string }
+interface Running { agents: string[]; jobs: Job[] }
 interface Noted { provider: string; lastUserMessageAt: string | null; seenAt: string; agents?: string[]; jobs?: Job[];
   /** From the Stop hook, not from a pass: when that turn ended. */
   endedAt?: string }
@@ -78,6 +86,9 @@ export class BackgroundRestart {
   private readonly file: string;
   private readonly now: () => number;
   private readonly trace: (line: string) => void;
+  /** What each idle session was last found running, with the row it had then. */
+  private readonly known = new Map<string, { row: string; movedAt: number; at: number; running: Running }>();
+  private knownOf: string | null = null;
   constructor(directory: string, now: () => number, trace: (line: string) => void) {
     this.file = join(directory, "background-restart.json"); this.now = now; this.trace = trace;
   }
@@ -95,12 +106,13 @@ export class BackgroundRestart {
     await rename(temp, this.file);
   }
   /** Whether there is anything to do or to note: a file from before (its `passAt` must stay true), or an idle session with work running now. */
-  async matters(client: GuardClient, agents: readonly Agent[]): Promise<boolean> {
+  async matters(client: GuardClient, agents: readonly Agent[], daemon: string): Promise<boolean> {
+    this.keepOnly(agents, daemon);
     const saved = await this.read();
     if (saved.daemon !== null) return true;
     for (const agent of agents) {
       if (agent.status !== "idle" || agent.archivedAt) continue;
-      const running = await this.running(client, agent).catch(() => null);
+      const running = await this.look(client, agent).catch(() => null);
       if (running && (running.agents.length > 0 || running.jobs.length > 0)) return true;
     }
     return false;
@@ -111,6 +123,7 @@ export class BackgroundRestart {
    */
   async pass(client: GuardClient, agents: readonly Agent[], daemon: string | undefined, held: (agentId: string) => boolean): Promise<void> {
     if (!daemon) return;
+    this.keepOnly(agents, daemon);
     const saved = await this.read();
     const byId = new Map(agents.map(a => [a.id, a]));
     let changed = false;
@@ -132,9 +145,9 @@ export class BackgroundRestart {
     if (saved.waiting) { await this.wake(client, saved, byId, held); changed = true; }
     for (const agent of agents) {
       const noted = saved.sessions[agent.id];
-      let running: { agents: string[]; jobs: Job[] } = { agents: [], jobs: [] };
+      let running: Running = { agents: [], jobs: [] };
       if (agent.status === "idle" && !agent.archivedAt) {
-        try { running = await this.running(client, agent); }
+        try { running = await this.look(client, agent); }
         catch { if (noted) continue; } // A failed read keeps what was known.
       }
       if (running.agents.length > 0 || running.jobs.length > 0) {
@@ -194,8 +207,30 @@ export class BackgroundRestart {
     }
     if (Object.keys(waiting.sessions).length === 0) delete saved.waiting;
   }
+  /** Nothing found under another daemon counts, nor for a session that is no longer listed. */
+  private keepOnly(agents: readonly Agent[], daemon: string) {
+    if (this.knownOf !== daemon) { this.known.clear(); this.knownOf = daemon; }
+    const listed = new Set(agents.map(a => a.id));
+    for (const id of this.known.keys()) if (!listed.has(id)) this.known.delete(id);
+  }
+  /**
+   * What this idle session is running, asked only when it can have changed (`restart-check-asks-what-moved`). Every pass
+   * still looks at every row, so work a turn leaves running is noted by the first pass after it: `updatedAt` moves with
+   * every turn, and the row carries the count of jobs. Subagents aren't in the row, so a session with any is always asked.
+   */
+  private async look(client: GuardClient, agent: Agent): Promise<Running> {
+    const now = this.now();
+    const row = JSON.stringify([agent.updatedAt, agent.lastUserMessageAt, agent.provider, agent.backgroundWork]);
+    const last = this.known.get(agent.id);
+    // An older Paseo's row that doesn't say when it moved is asked about every time.
+    const same = last !== undefined && last.row === row && Boolean(agent.updatedAt) && now >= last.at;
+    if (same && last.running.agents.length === 0 && now - last.movedAt >= WORK_SETTLE_MS && now - last.at < WORK_RECHECK_MS) return last.running;
+    const running = await this.running(client, agent);
+    this.known.set(agent.id, { row, movedAt: same ? last.movedAt : now, at: now, running });
+    return running;
+  }
   /** What this idle session's own process is running. The jobs are read one by one only while Paseo counts any. */
-  private async running(client: GuardClient, agent: Agent): Promise<{ agents: string[]; jobs: Job[] }> {
+  private async running(client: GuardClient, agent: Agent): Promise<Running> {
     const agents = (await client.listProviderSubagents?.(agent.id))?.subagents.filter(s => s.status === "running") ?? [];
     const items = waitsOnBackground(agent, false) ? await client.listAgentBackgroundWork?.(agent.id) ?? [] : [];
     return {

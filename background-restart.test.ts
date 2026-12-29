@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BACKGROUND_RECENT_MS, BackgroundRestart, backgroundRestartText, WAKE_GAP_MS, WAKES_PER_PASS } from "./server/guard/background-restart.ts";
+import { BACKGROUND_RECENT_MS, BackgroundRestart, WORK_RECHECK_MS, WORK_SETTLE_MS, backgroundRestartText, WAKE_GAP_MS, WAKES_PER_PASS } from "./server/guard/background-restart.ts";
 import type { Agent } from "./shared/guard/policy.ts";
 import type { GuardClient } from "./server/guard/client.ts";
 import { listedBy } from "./test-listing.ts";
@@ -227,3 +227,104 @@ for (const change of ["ended before the last pass", "ended with nothing running"
     assert.deepEqual(h.world.sent, []);
   });
 }
+
+/** `restart-check-asks-what-moved`: one plugin's memory over many passes, with Paseo's rows as they really move. */
+async function quiet(t: { after(fn: () => Promise<void>): void }, count = 1) {
+  const dir = await mkdtemp(join(tmpdir(), "background-restart-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let clock = base;
+  const asked: string[] = [], jobsAsked: string[] = [], sent: { id: string; text: string }[] = [];
+  const subagents = new Map<string, string>(), work = new Map<string, string>();
+  const agents: Agent[] = Array.from({ length: count }, (_, i) => ({ id: `s${i}`, provider: "claude", status: "idle", lastUserMessageAt: "m1", updatedAt: "u0" }));
+  const client = {
+    fetchAgent: async (id: string) => { const agent = agents.find(a => a.id === id); return agent ? { agent: { ...agent } } : null; },
+    listProviderSubagents: async (id: string) => { asked.push(id); return { subagents: subagents.has(id) ? [{ status: "running", title: subagents.get(id) }] : [] }; },
+    listAgentBackgroundWork: async (id: string) => { jobsAsked.push(id); return work.has(id) ? [{ id: `job-${id}`, kind: "shell", description: work.get(id)! }] : []; },
+    sendMessage: async (id: string, text: string) => { sent.push({ id, text }); },
+  } as unknown as GuardClient;
+  const make = () => new BackgroundRestart(dir, () => clock, () => {});
+  let check = make();
+  const pass = async (daemon = "one") => {
+    const listed = agents.map(a => ({ ...a, ...(work.has(a.id) ? { backgroundWork: { count: 1, runningCount: 1 } } : {}) }));
+    await check.pass(client, listed.filter(listedBy(OPEN)), daemon, () => false);
+  };
+  return {
+    agents, subagents, work, asked, jobsAsked, sent, pass,
+    later: (ms: number) => { clock += ms; },
+    /** A turn that ends and leaves this running: Paseo moves `updatedAt`. */
+    turn(id: string) { agents.find(a => a.id === id)!.updatedAt = `u${clock}`; },
+    /** Every process is gone, the plugin's memory too. */
+    async restart() {
+      subagents.clear(); work.clear(); check = make();
+      for (const agent of agents) agent.status = "closed";
+      for (let i = 0; i < 3; i++) { await pass("two"); clock += WAKE_GAP_MS; }
+    },
+    /** Long enough that nothing is asked any more but once a minute. */
+    async settle() { for (let at = 0; at <= WORK_SETTLE_MS; at += 5_000) { await pass(); clock += 5_000; } },
+  };
+}
+
+test("restart-check-asks-what-moved: quiet sessions are asked once a minute, not on every pass", async t => {
+  const h = await quiet(t, 30);
+  await h.settle();
+  h.asked.length = 0;
+  for (let i = 0; i < 20; i++) { await h.pass(); h.later(3_000); }
+  assert.equal(WORK_RECHECK_MS, 60_000);
+  assert.equal(h.asked.length, 30, "20 passes in a minute, each session once");
+});
+
+for (const kind of ["subagents", "work"] as const) {
+  test(`restart-check-asks-what-moved: ${kind} started right before a restart is still seen, in a session that was quiet`, async t => {
+    const h = await quiet(t, 3);
+    await h.settle(); await h.pass();
+    h.asked.length = 0; h.later(1_000);
+    // The turn that starts it ends one second after a pass asked nobody; the next pass is the last before the restart.
+    h[kind].set("s1", "billing tests"); h.turn("s1");
+    await h.pass();
+    assert.deepEqual(h.asked, ["s1"], "only the one that moved");
+    h.later(1_000); await h.restart();
+    assert.deepEqual(h.sent.map(m => m.id), ["s1"]);
+    assert.match(h.sent[0]!.text, /billing tests/);
+  });
+}
+
+test("restart-check-asks-what-moved: a job that starts without a turn moves the count, so it is seen at once", async t => {
+  const h = await quiet(t);
+  await h.settle(); await h.pass();
+  h.later(1_000); h.work.set("s0", "billing tests");
+  await h.pass(); await h.restart();
+  assert.equal(h.sent.length, 1);
+});
+
+test("restart-check-asks-what-moved: a subagent that registers just after the row moved is seen by the next pass", async t => {
+  const h = await quiet(t);
+  await h.settle(); h.turn("s0"); await h.pass();
+  h.later(5_000); h.subagents.set("s0", "writer");
+  await h.pass(); await h.restart();
+  assert.equal(h.sent.length, 1);
+});
+
+test("restart-check-asks-what-moved: running subagents are asked about on every pass, so one that ended isn't named", async t => {
+  const h = await quiet(t);
+  h.subagents.set("s0", "writer");
+  await h.settle(); await h.pass();
+  h.later(1_000); h.subagents.clear();
+  await h.pass(); await h.restart();
+  assert.deepEqual(h.sent, []);
+});
+
+test("restart-check-asks-what-moved: a subagent that starts with no turn and no change to the row is seen within a minute", async t => {
+  const h = await quiet(t);
+  await h.settle();
+  h.subagents.set("s0", "writer");
+  h.later(WORK_RECHECK_MS); await h.pass(); await h.restart();
+  assert.equal(h.sent.length, 1);
+});
+
+test("restart-check-asks-what-moved: a Paseo whose rows don't say when they moved is asked every time", async t => {
+  const h = await quiet(t);
+  delete h.agents[0]!.updatedAt;
+  await h.settle(); h.asked.length = 0;
+  await h.pass(); h.later(1_000); await h.pass();
+  assert.equal(h.asked.length, 2);
+});
