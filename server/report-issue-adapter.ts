@@ -5,7 +5,7 @@ import { REPORT_REPO, REPORT_TOOL } from "../shared/report-issue.ts";
 import { PLUGIN_VERSION } from "../shared/version.ts";
 
 type NamedWorkspace = { name?: string | null; title?: string | null; projectDisplayName?: string | null; projectRootPath?: string | null };
-/** The part of the calling handler's Paseo API that names things. */
+/** What names things in Paseo (`server/report-host.ts`). */
 export type NamesPaseo = {
   workspaces: { list(): Promise<{ entries: NamedWorkspace[] }> };
   agents: { list(): Promise<{ entries: { agent: { title?: string | null } }[] }> };
@@ -120,10 +120,10 @@ export async function stateSection(d: SmartSessionReportDeps): Promise<Diagnosti
 /**
  * Names Smart Session can see that may be private: workspace, project and agent titles, and GitHub repositories.
  *
- * Invariant (`no-report-without-its-names`): they are read with the calling handler's own Paseo API, before anything
- * else, and a failed read refuses the report. Root cause (2026-12-28): the reporter kept the API of an earlier call;
- * Paseo 0.23 closes it when that call returns or passes its 30 s, the failed reads counted as "no names", and a draft
- * or an Open on GitHub link kept every private title.
+ * Invariant (`no-report-without-its-names`): they are read anew for each draft and link, before anything else, and a
+ * failed read refuses the report. Root cause (2026-12-28): the reporter kept a Paseo API that Paseo 0.23 had closed; the
+ * failed reads counted as "no names", and a draft or an Open on GitHub link kept every private title. Where they are
+ * read from: `report-sees-every-name` (`server/report-host.ts`).
  */
 export async function redaction(paseo: NamesPaseo, remoteOf: (dir: string) => Promise<string | null> = gitRemote): Promise<RedactionContext> {
   const [workspaces, agents] = await Promise.all([paseo.workspaces.list(), paseo.agents.list()]).catch((error: unknown) => {
