@@ -26,7 +26,7 @@ const CONNECT_TIMEOUT_MS = 10_000;
 export interface DaemonClient {
   connect(): Promise<void>;
   close(): Promise<void>;
-  fetchAgents(): Promise<unknown>;
+  fetchAgents(options?: { sort: { key: "updated_at"; direction: "desc" }[] }): Promise<unknown>;
   listProviderUsage(): Promise<unknown>;
   sendMessage(agentId: string, text: string, options?: { messageId?: string; activeTurnBehavior?: TurnBehavior; /** Another agent this message is from: Paseo adds its sender line. */ sourceAgentId?: string; sourceAgentServerId?: string }): Promise<unknown>;
   /** Takes a queued message back unless it is already starting (Paseo 0.18.2+). */
@@ -380,9 +380,12 @@ function toRow(agent: AgentSnapshot & { id: string }): AgentRow {
  *
  * `lastUsage` rides on the agent *snapshot* (`entries[].agent`), not on the leaner
  * list-item shape, which carries no usage at all.
+ *
+ * The order asked for is the daemon's own default, so it lists the same agents; asked for by name, Paseo 0.23 reads
+ * only the page from its database and answers in under half the time. Any `filter`, even an empty one, undoes most of it.
  */
 export async function readAgents(client: DaemonClient): Promise<AgentRow[]> {
-  const payload = (await client.fetchAgents()) as { entries?: readonly { agent?: AgentSnapshot }[] };
+  const payload = (await client.fetchAgents({ sort: [{ key: "updated_at", direction: "desc" }] })) as { entries?: readonly { agent?: AgentSnapshot }[] };
   return (payload.entries ?? []).flatMap(({ agent }) => (agent?.id === undefined ? [] : [toRow({ ...agent, id: agent.id })]));
 }
 

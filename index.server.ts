@@ -217,12 +217,12 @@ export default function contribute(host: PluginServerContext) {
 
   server.handle(contextStatus, async ({ agentId }) => {
     try {
-      const rows = await withDaemon((client) => readAgents(client));
+      // One session's pop-up asks for that session, not for every agent.
+      const rows = await withDaemon(async (client) => agentId === undefined ? await readAgents(client) : [await readAgent(client, agentId)].filter((row) => row !== null));
       const growth = await contextGrowth();
       const settings = await readSettings();
       const own = readLinesFile();
       const agents = rows
-        .filter((row) => agentId === undefined || row.id === agentId)
         .filter((row) => row.usedTokens !== null && row.maxTokens !== null && row.maxTokens > 0)
         .map((row) => {
           const lines = sessionLines(row.id, row.maxTokens!, settings, own);
