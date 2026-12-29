@@ -1,1 +1,0 @@
-- "Report a bug" checks whether you already filed the same report in the last day, so a repeat or a lost answer from GitHub no longer files it twice.

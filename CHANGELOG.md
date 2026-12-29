@@ -2,6 +2,15 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.12.3 (2026-12-29)
+
+Fixes for bug reports, a false message about background jobs, and Windows.
+
+- **Report a bug** now takes out every workspace and agent name. It missed workspaces without a project, their agents, and agents past the first 200. You can also send a report to those agents now.
+- The same bug report isn't filed twice within a day, also when GitHub's answer got lost.
+- An agent is no longer told that a background job was lost when none was. When one really is lost, the message names it and says when it started.
+- On Windows, Smart Session no longer adds its hooks to Claude's settings again each time it loads. The next load removes the extra copies.
+
 ## 3.12.2 (2026-12-29)
 
 Fixes for Paseo 0.23. Update Smart Session before you update Paseo.
