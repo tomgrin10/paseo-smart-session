@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { sharedDaemon, withDaemon, closeDaemon, type DaemonClient } from "./server/daemon.ts";
+import { sharedDaemon, withDaemon, closeDaemon, readAgents, type DaemonClient } from "./server/daemon.ts";
 
 type Status = { status: string };
 
@@ -154,4 +154,11 @@ test("a connection older than maxMs is replaced, after its in-flight call", asyn
   assert.equal(made[0].state.status, "disposed");
   await daemon.close();
   assert.equal(made[1].state.status, "disposed");
+});
+
+test("cheap-agent-list: every agent is listed by date and without a filter, the list Paseo reads fastest", async () => {
+  const asked: unknown[] = [];
+  const client = { fetchAgents: async (options: unknown) => { asked.push(options); return { entries: [] }; } } as unknown as DaemonClient;
+  await readAgents(client);
+  assert.deepEqual(asked, [{ sort: [{ key: "updated_at", direction: "desc" }] }]);
 });

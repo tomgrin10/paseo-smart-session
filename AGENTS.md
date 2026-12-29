@@ -493,6 +493,10 @@
   only `entries[].agent`. Root cause it fixes (2026-12-23) is at the code. Test: `daemon-connection.test.ts`. The host's
   own plugin client (`context.paseo`) doesn't declare it: never read from it who exists (`report-sees-every-name`,
   `server/report-host.ts`); null or absence there means unknown, not gone.
+- **Invariant (`cheap-agent-list`): `readAgents` names its order (`updated_at`, newest first) and passes no `filter`.**
+  It is Paseo's default order, so the same agents come back, but only when named does Paseo 0.23 read just the page
+  from its database: measured 18 ms against 47 for 200 agents on a large host, on its main thread. Any `filter` key,
+  even `{}`, loses most of that. A question about one session uses `readAgent`. Test: `daemon-connection.test.ts`.
 - **Invariant (`one-place-resolves-the-lines`): a session's end-of-turn, mid-turn and last-resort lines and its hard
   limit come from `linesFor` (`shared/session-lines.mjs`), for everyone.** Plain JavaScript, because the hooks run it as
   it is; the server and the client import the same file. One session can have its own lines (the pop-up's Change, or
