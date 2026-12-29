@@ -2,6 +2,14 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.12.2 (2026-12-29)
+
+Fixes for Paseo 0.23. Update Smart Session before you update Paseo.
+
+- The chat shows again when Session Guard pauses an agent, and when a compaction fails.
+- **Report a bug**: workspace, agent and repository names are taken out of the Open on GitHub link again. If they can't be read, no report is prepared and it says why.
+- **Move old history aside** works again. If Paseo's agents can't be read, the settings page says so and nothing is moved.
+
 ## 3.12.1 (2026-12-28)
 
 - When a usage limit is reset early, a paused agent now continues once. It was paused again for about a minute on an old usage reading and then got the message to continue a second time.
