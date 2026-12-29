@@ -1,0 +1,1 @@
+- A compaction that takes longer than five minutes is no longer shown as failed, and the agent still gets its message to continue. Conversations of about 600,000 tokens take that long.

@@ -11,7 +11,7 @@
 import "./test-tmp.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
@@ -161,6 +161,55 @@ test("a compaction and a turn longer than five minutes, with no message, are con
   }
 });
 
+test("a-running-compaction-is-waited-for: one that takes six minutes counts, and its continuation goes out", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T09:14:22Z") });
+  try {
+    const dir = home();
+    const { io, sends, state } = daemon();
+    seed(dir, [request({ createdAt: new Date().toISOString() })]);
+    await tick(io);
+    state.status = "running";
+    for (let minute = 0; minute < 6; minute++) {
+      mock.timers.tick(60_000);
+      await tick(io);
+    }
+    assert.equal((await items())[0].error, null, "still compacting, so not given up");
+    state.status = "idle";
+    compacted(dir);
+    state.usedTokens = 60_000;
+    await tick(io);
+    const [first] = await items();
+    assert.notEqual(first.confirmedAt, null);
+    assert.equal(first.error, null);
+    assert.deepEqual(sends.slice(1), [CONTINUATION]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a-running-compaction-is-waited-for: a session at rest with nothing compacted fails after five minutes, a busy one after fifteen", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T09:14:22Z") });
+  try {
+    for (const [status, minutes] of [["idle", 6], ["running", 16]] as const) {
+      const { resetTick } = await import("./server/compaction-tick.ts");
+      resetTick();
+      const dir = home();
+      const { io, state } = daemon();
+      seed(dir, [request({ createdAt: new Date().toISOString() })]);
+      await tick(io);
+      state.status = status;
+      mock.timers.tick((minutes - 2) * 60_000);
+      await tick(io);
+      assert.equal((await items())[0].error, null, `${status}: too early`);
+      mock.timers.tick(2 * 60_000);
+      await tick(io);
+      assert.match((await items())[0].error ?? "", /no compaction followed/, status);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("a continuation still owed past the cap is dropped, logged and shown, never sent", async () => {
   mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-23T14:17:26Z") });
   const logs: string[] = [];
@@ -210,6 +259,27 @@ test("the hook and the governor racing for one continuation deliver it exactly o
     const [done] = await items();
     assert.equal(done.resumedVia, sends.length === 1 ? "sent" : "prompt");
   }
+});
+
+test("a claim is never seen half written: whoever reads it knows who has it", async () => {
+  const dir = home();
+  const { readClaim } = await import("./server/hooklib/continuation.mjs");
+  const count = 1_500;
+  const code = `const { claimContinuation } = await import("./server/hooklib/continuation.mjs"); for (let i = 0; i < ${count}; i++) if (!claimContinuation("req-" + i, "prompt") || claimContinuation("req-" + i, "governor")) process.exit(1);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, PASEO_HOME: dir }, stdio: "inherit" });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  const seen = new Set<string>();
+  const deadline = Date.now() + 20_000;
+  for (let i = 0; i < count && Date.now() < deadline; i++) {
+    for (let spins = 0, claim = null; claim === null && Date.now() < deadline; spins++) {
+      claim = readClaim(`req-${i}`);
+      if (claim !== null) seen.add(claim.by);
+      else if (spins % 200 === 199) await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  assert.equal(await closed, 0, "one claim each");
+  assert.deepEqual([...seen], ["prompt"]);
+  assert.equal(readdirSync(join(dir, "plugin-data", "smart-session", "continuations")).length, count, "no leftovers");
 });
 
 test("a /compact the person typed is never followed by a continuation", async () => {

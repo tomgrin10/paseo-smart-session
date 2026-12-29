@@ -17,6 +17,7 @@ import {
   landed,
   GONE,
   LOST_CAP_MS,
+  LANDS_WITHIN_MS,
   NOT_COMPACTED,
   queuedContinuationInstructions,
   queuesContinuation,
@@ -90,8 +91,12 @@ const lookedAt = new Map<string, string>();
 
 /**
  * How long to keep watching an agent after a compaction, to record what it
- * achieved and to hand it back its state file. Compaction is a summarization turn;
- * a few minutes of ticks is plenty.
+ * achieved and to hand it back its state file, once it is at rest.
+ *
+ * Invariant (`a-running-compaction-is-waited-for`): a session that is still busy is watched for `LANDS_WITHIN_MS`, as
+ * long as its hook's record may confirm it. Root cause (2026-12-29): a conversation of 600k tokens takes five to six
+ * minutes to compact, so its watch ran out just before it landed. The row said it never compacted, and a
+ * continuation it still owed was dropped with it (`mayOwe`).
  */
 const GRADE_WINDOW_MS = 5 * 60_000;
 
@@ -146,7 +151,8 @@ export async function flush<C>(io: TickIo<C>): Promise<void> {
     const events = grading.size > 0 || owing ? await compactionEvents() : [];
     for (const [agentId, watch] of [...grading]) {
       const agent = agents.get(agentId);
-      if (Date.now() > watch.until || agent === undefined) {
+      const busyUntil = Date.parse(watch.deliveredAt) + LANDS_WITHIN_MS;
+      if (Date.now() > (agent?.status === "running" ? Math.max(watch.until, busyUntil) : watch.until) || agent === undefined) {
         // Delivered, but the context never shrank: the /compact was cancelled or failed, unless the
         // session's own PostCompact hook says otherwise. Either way this decides it for good.
         grading.delete(agentId);
@@ -363,7 +369,7 @@ async function failUnlanded(requestId: string, why = "its /compact ended without
 function mayOwe(item: CompactionRequest): boolean {
   if (item.state !== "sent" || item.settledAt === null || !item.continueAfterCompaction) return false;
   if (item.resumedAt !== null || item.resumedVia !== null || item.cancelledAt !== null || item.retriedBy !== null || item.error !== null) return false;
-  return Date.now() - Date.parse(item.settledAt) < CONTINUATION_CAP_MS + GRADE_WINDOW_MS + OWED_SLACK_MS;
+  return Date.now() - Date.parse(item.settledAt) < CONTINUATION_CAP_MS + LANDS_WITHIN_MS + OWED_SLACK_MS;
 }
 
 /**

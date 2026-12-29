@@ -405,6 +405,10 @@
   it. Root cause it fixes (2026-11-23): landing was checked only while the agent was idle, within 5 minutes of
   delivery; a person's message right after the compaction kept it busy, the watch ran out, `settleUnlanded`
   confirmed it from the hook's record and the continuation was never sent (`continuation.test.ts`).
+- **Invariant (`a-running-compaction-is-waited-for`): a delivered `/compact` is not given up while its session is
+  busy**, for up to `LANDS_WITHIN_MS` (15 min); at rest with nothing compacted, five minutes. A conversation of 600k
+  tokens takes five to six minutes; given up, it reads as never compacted and the continuation it owes is dropped.
+  Root cause at `GRADE_WINDOW_MS` (`server/compaction-tick.ts`). Test: `continuation.test.ts`.
 - **Invariant (`sends-never-replace`): nothing Smart Session sends an agent replaces a turn that is starting or
   running.** Every send in `server/` goes through `sendQueued` (`server/send-queued.ts`): Smart Compact's two, Session
   Guard's (`guardSend`), the silent-jobs and moved-work messages and a bug report. It sends `activeTurnBehavior: "queue"`,
