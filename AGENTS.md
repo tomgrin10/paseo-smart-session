@@ -743,6 +743,14 @@
   `server/guard/index.ts` waits for the watch to stop before the engine's pass. A close with no new identity (the idle collector) never sends, and a
   session seen running is dropped (resumeOnStartup's). Tests: `background-restart.test.ts`, and the wiring in
   `guard-engine.test.ts` and `restart-watch.test.ts`.
+- **Invariant (`restart-check-asks-what-moved`): the `background-restart` check looks at every idle session's row on every
+  pass, and asks the daemon what it runs only when that can have changed.** A restart is Paseo's own and unannounced, so
+  the work must be noted before it; waiting for one to be due would miss it. A session is asked again when its row moved
+  (`updatedAt`, last user message, provider, `backgroundWork`), for `WORK_SETTLE_MS` (20 s) after that, on every pass
+  while it had running subagents (the row doesn't carry them), and else once per `WORK_RECHECK_MS` (60 s). Answers live in
+  memory, per daemon. What is left: a subagent that starts in a quiet idle session without a turn, a message or any
+  change to its row can be noted up to a minute late. Root cause (2026-12-29): every pass asked about every idle session,
+  the most frequent requests on a busy daemon. Tests by that name in `background-restart.test.ts`.
 - **Invariant: a transient API error never strands a working agent; nothing dormant is woken.**
   `retryTransientErrors` is on by default and independent of quota pausing. Only a matching live
   turn-start/failed-turn pair establishes unfinished work. `shared/guard/transient.ts` owns ordered
