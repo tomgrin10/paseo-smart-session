@@ -1,1 +1,0 @@
-- **Report a bug** on Paseo 0.23: private workspace, agent and repository names are again taken out of the Open on GitHub link. If the names can't be read, no report is prepared and it says why.
