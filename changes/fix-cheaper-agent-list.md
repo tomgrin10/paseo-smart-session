@@ -1,1 +1,0 @@
-- Smart Session's list of sessions costs Paseo less than half of what it did, and a session's pop-up asks only for its own session.

@@ -2,6 +2,16 @@
 
 What changed in each version of Smart Session, newest first.
 
+## 3.13.0 (2026-12-30)
+
+Smart Session is much lighter on Paseo, and agents carry on after a restart in more cases.
+
+- **Less load on a busy host.** Smart Session asks Paseo for far less, both in the background and in the open app. The pill, account and budget numbers are now sent to the app when they change.
+- **After a Paseo restart**, an agent whose background jobs died is told which ones and carries on, now also with **Pause at the limit** off. It goes with **Retry transient API errors**, which is on by default.
+- That also works when Paseo was down for up to twelve hours (it was ten minutes), and for jobs started just before a crash.
+- A compaction that takes longer than five minutes is no longer shown as failed, and the agent still gets its message to continue. That happens with very long conversations.
+- For plugin authors: the id of every message Smart Session sends into a chat starts with `smart-session-`, so other plugins can tell it from yours.
+
 ## 3.12.3 (2026-12-29)
 
 Fixes for bug reports, a false message about background jobs, and Windows.

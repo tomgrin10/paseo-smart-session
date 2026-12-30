@@ -1,1 +1,0 @@
-- Watching for background work that a Paseo restart would stop now asks Paseo far less often when many sessions sit idle.

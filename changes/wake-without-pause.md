@@ -1,2 +1,0 @@
-- After a Paseo restart, an agent whose background jobs died is told which ones and carries on, now also with Pause at the limit off. It goes with Retry transient API errors, which is on by default.
-- The same message now also goes out when Paseo was down for longer than ten minutes, up to twelve hours, and for jobs started just before a crash. Before, a machine that ran out of memory left those agents idle.
